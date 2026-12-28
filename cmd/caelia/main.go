@@ -70,9 +70,9 @@ func main() {
 	authSvc, generatedKey := auth.New(st, secret, os.Getenv("CAELIA_SETUP_KEY"))
 	if authSvc.SetupNeeded() {
 		if generatedKey != "" {
-			logger.Warn("setup pertama belum dilakukan: buka UI lalu masukkan setup key ini", "setup_key", generatedKey)
+			logger.Warn("first-run setup pending: open the UI and enter this setup key", "setup_key", generatedKey)
 		} else {
-			logger.Info("setup pertama belum dilakukan: buka UI dan masukkan CAELIA_SETUP_KEY yang Anda atur")
+			logger.Info("first-run setup pending: open the UI and enter the CAELIA_SETUP_KEY you configured")
 		}
 	}
 	if st.Meta("workspace_name") == "" {
@@ -123,7 +123,7 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
-	logger.Info("shutting down (QEMU VMs tetap hidup dan akan diadopsi reconciler)")
+	logger.Info("shutting down (running QEMU VMs stay alive and will be re-adopted by the reconciler)")
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
 	_ = httpSrv.Shutdown(shutdownCtx)

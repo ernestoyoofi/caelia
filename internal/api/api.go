@@ -40,6 +40,7 @@ type Server struct {
 	Runner   *qemu.Runner
 	Archive  *archive.Manager
 	DataDir  string
+	BaseDir  string
 	WebDir   string
 	Addr     string
 	StaticFS fs.FS // embedded Vite build (preferred over WebDir)
@@ -54,7 +55,7 @@ type Server struct {
 }
 
 func NewServer(st *store.Store, a *auth.Service, h *hub.Hub, r *qemu.Runner, ar *archive.Manager, dataDir, webDir string) *Server {
-	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, WebDir: webDir,
+	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, BaseDir: r.BaseDir, WebDir: webDir,
 		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, flapCancel: map[string]context.CancelFunc{}}
 	r.OnEvent = func(kind, uid, msg string) { s.Emit(kind, uid, msg) }
 	return s
@@ -125,7 +126,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/nodes/{uid}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
 		n, err := s.Store.GetNode(r.PathValue("uid"))
 		if err != nil {
-			writeErr(w, 404, "node tidak ditemukan")
+			writeErr(w, 404, "node not found")
 			return
 		}
 		writeJSON(w, 200, n)
@@ -148,7 +149,7 @@ func (s *Server) Routes() http.Handler {
 				return
 			}
 		}
-		writeErr(w, 404, "link tidak ditemukan")
+		writeErr(w, 404, "link not found")
 	}))
 	mux.HandleFunc("POST /api/racks/group", s.withAuthAny(s.handleGroupRack))
 	mux.HandleFunc("POST /api/racks/{id}/rename", s.withAuthAny(s.handleRenameRack))
@@ -163,10 +164,14 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/archive/import", s.withAuthAny(s.handleImport))
 	mux.HandleFunc("GET /api/archives/{name}/download", s.withAuthAny(s.handleDownloadArchive))
 	mux.HandleFunc("DELETE /api/archives/{name}", s.withAuthAny(s.handleDeleteArchive))
+	mux.HandleFunc("GET /api/base-images", s.withAuthAny(s.handleListBaseImages))
+	mux.HandleFunc("POST /api/base-images", s.withAuthAny(s.handleUploadBaseImage))
+	mux.HandleFunc("DELETE /api/base-images/{name}", s.withAuthAny(s.handleDeleteBaseImage))
+	mux.HandleFunc("GET /api/storage", s.withAuthAny(s.handleStorage))
 	mux.HandleFunc("GET /api/jobs/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
 		j, err := s.Store.Job(r.PathValue("id"))
 		if err != nil {
-			writeErr(w, 404, "job tidak ditemukan")
+			writeErr(w, 404, "job not found")
 			return
 		}
 		writeJSON(w, 200, j)
@@ -190,7 +195,7 @@ func (s *Server) Routes() http.Handler {
 		fileServer := http.FileServer(http.FS(s.StaticFS))
 		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			if strings.HasPrefix(r.URL.Path, "/api/") {
-				writeErr(w, 404, "endpoint tidak ditemukan")
+				writeErr(w, 404, "endpoint not found")
 				return
 			}
 			p := strings.TrimPrefix(pathClean(r.URL.Path), "/")
@@ -210,7 +215,7 @@ func (s *Server) Routes() http.Handler {
 			fs := http.FileServer(http.Dir(s.WebDir))
 			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/api/") {
-					writeErr(w, 404, "endpoint tidak ditemukan")
+					writeErr(w, 404, "endpoint not found")
 					return
 				}
 				p := filepath.Join(s.WebDir, filepath.Clean(r.URL.Path))
@@ -260,7 +265,7 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Cla
 		}
 	}
 	if tok == "" {
-		writeErr(w, 401, "belum login")
+		writeErr(w, 401, "not signed in")
 		return nil, false
 	}
 	c, err := s.Auth.Parse(tok)
@@ -277,7 +282,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	token, exp, err := s.Auth.Login(req.Username, req.Password, clientIP(r))
@@ -301,7 +306,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Password string `json:"password"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	ip := clientIP(r)
@@ -315,10 +320,10 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.Store.RecordLoginAttempt("__setup__", ip)
-		writeErr(w, 401, "setup key salah atau data tidak valid")
+		writeErr(w, 401, "wrong setup key or invalid data")
 		return
 	}
-	s.Emit("setup_done", "", "setup pertama selesai untuk user "+req.Username)
+	s.Emit("setup_done", "", "first-run setup completed for user "+req.Username)
 	token, exp, err := s.Auth.Login(req.Username, req.Password, ip)
 	if err != nil {
 		writeJSON(w, 201, map[string]any{"username": req.Username})
@@ -410,17 +415,17 @@ type createNodeReq struct {
 
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	if s.exportBusy() {
-		writeErr(w, 409, "export sedang berjalan (workspace dibekukan), tunggu sampai selesai")
+		writeErr(w, 409, "export in progress (workspace frozen), wait until it finishes")
 		return
 	}
 	var req createNodeReq
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	prof, ok := store.ProfileByID(req.Profile)
 	if !ok {
-		writeErr(w, 400, "profil tidak dikenal: "+req.Profile)
+		writeErr(w, 400, "unknown profile: "+req.Profile)
 		return
 	}
 	isCustom := prof.Type == "custom"
@@ -508,9 +513,9 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.Emit("wizard_error", uid, err.Error())
 		} else if iso == "" {
-			s.Emit("wizard_error", uid, "xorrisofs tidak tersedia di host; config drive belum dibuat sebagai ISO")
+			s.Emit("wizard_error", uid, "xorrisofs is not available on the host; the config drive was not packed as an ISO")
 		} else {
-			s.Emit("wizard_ok", uid, "config drive dibuat untuk "+n.Name)
+			s.Emit("wizard_ok", uid, "config drive created for "+n.Name)
 		}
 	}
 	s.Emit("node_created", uid, fmt.Sprintf("%s (%s) dibuat", n.Name, n.Profile))
@@ -521,7 +526,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	n, err := s.Store.GetNode(uid)
 	if err != nil {
-		writeErr(w, 404, "node tidak ditemukan")
+		writeErr(w, 404, "node not found")
 		return
 	}
 	var req struct {
@@ -536,11 +541,11 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		RackID         *string          `json:"rack_id,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	if n.Locked && (req.CPU != nil || req.RAMMB != nil) {
-		writeErr(w, 409, "profil hardware terkunci: CPU/RAM mengikuti template profil")
+		writeErr(w, 409, "hardware profile is locked: CPU/RAM follow the profile template")
 		return
 	}
 	if req.CustomQemuOpts != nil {
@@ -587,11 +592,11 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	n, err := s.Store.GetNode(uid)
 	if err != nil {
-		writeErr(w, 404, "node tidak ditemukan")
+		writeErr(w, 404, "node not found")
 		return
 	}
 	if n.ObservedState == "running" || n.ObservedState == "starting" {
-		writeErr(w, 409, "node masih hidup; matikan dulu sebelum dihapus")
+		writeErr(w, 409, "node is still running; shut it down before deleting")
 		return
 	}
 	lock := s.nodeLock(uid)
@@ -628,7 +633,7 @@ func (s *Server) handleDuplicateNode(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	orig, err := s.Store.GetNode(uid)
 	if err != nil {
-		writeErr(w, 404, "node tidak ditemukan")
+		writeErr(w, 404, "node not found")
 		return
 	}
 	clone := *orig // shallow copy; slices rebuilt below
@@ -654,7 +659,7 @@ func (s *Server) handleDuplicateNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.Emit("node_duplicated", clone.UID, fmt.Sprintf("%s diduplikasi dari %s", clone.Name, orig.Name))
+	s.Emit("node_duplicated", clone.UID, fmt.Sprintf("%s duplicated from %s", clone.Name, orig.Name))
 	writeJSON(w, 201, &clone)
 }
 
@@ -667,24 +672,24 @@ func profileShortName(n *store.Node) string {
 
 func (s *Server) handleResetDisk(w http.ResponseWriter, r *http.Request) {
 	if s.exportBusy() {
-		writeErr(w, 409, "export sedang berjalan")
+		writeErr(w, 409, "export in progress")
 		return
 	}
 	uid := r.PathValue("uid")
 	n, err := s.Store.GetNode(uid)
 	if err != nil {
-		writeErr(w, 404, "node tidak ditemukan")
+		writeErr(w, 404, "node not found")
 		return
 	}
 	if store.IsVM(n) && (n.ObservedState == "running" || n.ObservedState == "starting") {
-		writeErr(w, 409, "matikan node dulu sebelum reset disk")
+		writeErr(w, 409, "shut the node down before resetting the disk")
 		return
 	}
 	if err := s.Runner.ResetDisk(n); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.Emit("disk_reset", uid, "overlay "+n.Name+" dibuat ulang dari base image")
+	s.Emit("disk_reset", uid, "overlay "+n.Name+" recreated from the base image")
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -692,20 +697,20 @@ func (s *Server) handleAddPort(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	n, err := s.Store.GetNode(uid)
 	if err != nil {
-		writeErr(w, 404, "node tidak ditemukan")
+		writeErr(w, 404, "node not found")
 		return
 	}
 	var req struct {
 		Slot string `json:"slot"` // pcie_nic|flexible_module|custom
 	}
 	if err := decode(r, &req); err != nil || req.Slot == "" {
-		writeErr(w, 400, "slot wajib diisi")
+		writeErr(w, 400, "slot is required")
 		return
 	}
 	if n.Locked && n.Type != "custom" {
 		prof, _ := store.ProfileByID(n.Profile)
 		if prof == nil || !prof.AddablePCIE {
-			writeErr(w, 409, "profil terkunci tidak bisa menambah port; buat node tipe lain")
+			writeErr(w, 409, "locked profile cannot add ports; create a node of another type")
 			return
 		}
 	}
@@ -713,7 +718,7 @@ func (s *Server) handleAddPort(w http.ResponseWriter, r *http.Request) {
 	lock.Lock()
 	defer lock.Unlock()
 	if n.ObservedState == "running" || n.ObservedState == "starting" {
-		writeErr(w, 409, "matikan node dulu sebelum menambah NIC")
+		writeErr(w, 409, "shut the node down before adding a NIC")
 		return
 	}
 	idx := len(n.Ports)
@@ -765,7 +770,7 @@ func (s *Server) tryHoldExport() bool {
 func (s *Server) handlePower(w http.ResponseWriter, r *http.Request) {
 	var req powerReq
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	uid := r.PathValue("uid")
@@ -780,7 +785,7 @@ func (s *Server) handlePower(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBatchPower(w http.ResponseWriter, r *http.Request) {
 	var req powerReq
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	results := []map[string]any{}
@@ -800,12 +805,12 @@ func (s *Server) handleBatchPower(w http.ResponseWriter, r *http.Request) {
 func (s *Server) Power(uid, action string, manual bool) error {
 	lock := s.nodeLock(uid)
 	if !lock.TryLock() {
-		return fmt.Errorf("node sedang menjalankan operasi lain (task lock)")
+		return fmt.Errorf("node is busy running another operation (task lock)")
 	}
 	defer lock.Unlock()
 	n, err := s.Store.GetNode(uid)
 	if err != nil {
-		return fmt.Errorf("node tidak ditemukan")
+		return fmt.Errorf("node not found")
 	}
 	ctx := context.Background()
 	switch action {
@@ -831,7 +836,7 @@ func (s *Server) Power(uid, action string, manual bool) error {
 		_ = s.Store.SaveNode(n)
 		return s.stopNodeLocked(ctx, n, true)
 	default:
-		return fmt.Errorf("aksi tidak dikenal: %s", action)
+		return fmt.Errorf("unknown action: %s", action)
 	}
 }
 
@@ -861,6 +866,13 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	}
 	n.ObservedState = "starting"
 	_ = s.Store.SaveNode(n)
+	if len(n.Ports) > 0 && !fileExists("/dev/net/tun") {
+		err := fmt.Errorf("host networking is unavailable: /dev/net/tun not found (run the server with the tun device and NET_ADMIN capability, e.g. Docker --device=/dev/net/tun --cap-add=NET_ADMIN)")
+		n.ObservedState = "error"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_error", n.UID, n.Name+": "+err.Error())
+		return err
+	}
 	if err := s.ensureNetworking(ctx, n); err != nil {
 		n.ObservedState = "error"
 		_ = s.Store.SaveNode(n)
@@ -895,14 +907,14 @@ func (s *Server) stopNodeLocked(ctx context.Context, n *store.Node, force bool) 
 		n.Power = "off"
 		n.ObservedState = "stopped"
 		_ = s.Store.SaveNode(n)
-		s.Emit("node_stopped", n.UID, n.Name+" (pasif) mati")
+		s.Emit("node_stopped", n.UID, n.Name+" (passive) powered off")
 		return nil
 	}
 	if store.IsBridgeSwitch(n) {
 		_ = network.SetLinkUp(ctx, network.BridgeNameForLink(shortUID(n.UID)), false)
 		n.ObservedState = "stopped"
 		_ = s.Store.SaveNode(n)
-		s.Emit("node_stopped", n.UID, n.Name+" bridge mati")
+		s.Emit("node_stopped", n.UID, n.Name+" bridge stopped")
 		return nil
 	}
 	n.ObservedState = "stopping"
@@ -1029,7 +1041,7 @@ func (s *Server) Reconcile(ctx context.Context) {
 			n.PID = pid
 			n.ObservedState = "running"
 			_ = s.Store.SaveNode(&n)
-			s.Emit("reconciled", n.UID, n.Name+" diadopsi berjalan (backend pulih, QEMU tetap hidup)")
+			s.Emit("reconciled", n.UID, n.Name+" adopted as running (backend recovered, QEMU stayed alive)")
 			continue
 		}
 		if n.DesiredPower != "on" {
@@ -1040,7 +1052,7 @@ func (s *Server) Reconcile(ctx context.Context) {
 		if n.RestartAttempts >= 2 {
 			n.ObservedState = "crashed"
 			_ = s.Store.SaveNode(&n)
-			s.Emit("node_crashed", n.UID, n.Name+" gagal hidup setelah 2× percobaan otomatis; tekan Start manual setelah memperbaiki konfigurasi")
+			s.Emit("node_crashed", n.UID, n.Name+" failed to start after 2 automatic attempts; press Start manually after fixing the configuration")
 			continue
 		}
 		n.RestartAttempts++
@@ -1050,7 +1062,7 @@ func (s *Server) Reconcile(ctx context.Context) {
 			err := s.startNodeLocked(ctx, &n, false)
 			lock.Unlock()
 			if err != nil {
-				s.Emit("auto_restart_failed", n.UID, fmt.Sprintf("%s percobaan otomatis %d gagal: %v", n.Name, n.RestartAttempts, err))
+				s.Emit("auto_restart_failed", n.UID, fmt.Sprintf("%s automatic attempt %d failed: %v", n.Name, n.RestartAttempts, err))
 			}
 		}
 	}
@@ -1088,7 +1100,7 @@ func (s *Server) sampleOnce(ctx context.Context) {
 					n.ObservedState = "crashed"
 					n.PID = 0
 					_ = s.Store.SaveNode(&n)
-					s.Emit("node_crashed", n.UID, n.Name+" berhenti tak terduga (QEMU mati)")
+					s.Emit("node_crashed", n.UID, n.Name+" stopped unexpectedly (QEMU died)")
 					// auto-restart at most 2x (manual Start resets the counter)
 					if n.DesiredPower == "on" && n.RestartAttempts < 2 {
 						n.RestartAttempts++
@@ -1202,7 +1214,7 @@ func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleWSTTY(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
 	if _, err := s.Store.GetNode(uid); err != nil {
-		writeErr(w, 404, "node tidak ditemukan")
+		writeErr(w, 404, "node not found")
 		return
 	}
 	serialPath := s.Runner.SerialPath(uid)
@@ -1213,7 +1225,7 @@ func (s *Server) handleWSTTY(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 	conn, err := net.DialTimeout("unix", serialPath, 3*time.Second)
 	if err != nil {
-		writeErr(w, 502, "serial socket tidak tersedia: "+err.Error())
+		writeErr(w, 502, "serial socket unavailable: "+err.Error())
 		return
 	}
 	defer conn.Close()

@@ -4,6 +4,18 @@
 >
 > Stack UI: Vite + React 19 + TypeScript + Tailwind CSS v4 + HeroUI v3 + @gravity-ui/icons (utama) + react-icons (brand/distro). Toolchain: Bun.
 
+## 0. Layout v2 (current)
+
+- **Canvas is the whole app.** No header bar, no React Flow `<Controls>` (no +/−/fit/lock cluster). The workspace fills the viewport; a small minimap stays bottom-right.
+- **Floating actions:** top-left `New Node` (primary) and `Config`; top-right a circular theme toggle (light/dark) and red `Logout`.
+- **Config** opens a sheet sliding in from the right (spring animation): export/import archives, base-image upload/list/delete, and the Caelia folders on the host with sizes.
+- **Empty workspace:** only a dashed square with a `+` and the text "Get started with new node" centered on the clean dot canvas. Clicking it opens the New Node flow.
+- **New Node flow** (animated steps, not a plain popup): *Which do you want?* (Router / Switch / Machine / Custom) → hardware type list (or custom config mode: blank / manual / from template) → review summary with optional Machine Wizard → Create.
+- **Node details** open as a single-scroll right panel: console button first ("Open Console Machine"), then resource metrics with graphs (CPU, memory, network; history kept for the last 5 minutes), hardware rows, base image, ports/cabling with MAC/PCI/host_if, settings, actions.
+- **Login / Setup** screens: centered rounded card with a dashed-circle logo mark, AG-title, quiet inputs, and one black pill primary button.
+- **Typography:** Geist Sans everywhere, Geist Mono for numbers/IDs. **Language:** all UI workflow text in English.
+- **Motion:** framer-motion for panel/sheet/step transitions, node entrance, toasts, and the empty-state affordance. Motion communicates state changes only and honors `prefers-reduced-motion` in CSS.
+
 ## 1. Prinsip
 
 1. **Canvas tenang, node informatif.** Kanvas tidak ramai; detail teknis (MAC, PCI, `guest_iface`, host_if) hanya muncul di Inspector saat node diklik.

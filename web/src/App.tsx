@@ -3,50 +3,61 @@ import {
   ReactFlow,
   Background,
   BackgroundVariant,
-  Controls,
   MiniMap,
-  applyNodeChanges,
+  useNodesState,
+  useEdgesState,
   type Node,
   type Edge,
   type Connection,
-  type NodeChange,
 } from "@xyflow/react";
-import { Button, Chip, Input, Label, Spinner, TextField } from "@heroui/react";
+import { AnimatePresence, motion } from "framer-motion";
+import { Button, Spinner } from "@heroui/react";
 import CirclePlus from "@gravity-ui/icons/CirclePlus";
-import FolderOpen from "@gravity-ui/icons/FolderOpen";
+import Gear from "@gravity-ui/icons/Gear";
 import ArrowRightFromLine from "@gravity-ui/icons/ArrowRightFromLine";
 import { api, eventsWsUrl, getToken, setToken, ApiError } from "./api";
-import { useStore, nodeByUid } from "./store";
+import { useStore } from "./store";
 import { VMNode, PassiveNode, RackNode, ShapeNode, LinkEdge } from "./components/NodeCard";
 import { Inspector } from "./components/Inspector";
-import { CreateNodeModal, ArchivesModal, TerminalModal } from "./components/Modals";
+import { CreateNodeModal, ConfigSheet, TerminalModal } from "./components/Modals";
 import type { Workspace } from "./types";
 
 const nodeTypes = { vm: VMNode, passive: PassiveNode, rack: RackNode, shape: ShapeNode };
 const edgeTypes = { link: LinkEdge };
 
 const TOUR_STEPS = [
-  "Selamat datang di Caelia. Tombol New node membuat node baru. Ada tiga kelompok utama: router, switch, dan compute (machine).",
-  "Buat 2 node compute (Alpine). Opsional, isi Machine Wizard untuk username, password, DNS, dan IP statis.",
-  "Klik node pertama, buka tab Cabling, lalu klik New cable network pada port ethernet 1.",
-  "Klik node kedua, pilih port tujuan (eth0 atau eth1) dengan Connect here. Kabel PtP langsung terbentuk seperti kabel fisik.",
-  "Klik salah satu node, tekan Open Console Node untuk membuka terminal serial QEMU.",
-  "Di console Alpine, set IP statis bila belum dari wizard, misalnya ip addr add 192.168.1.1/24 dev eth0 lalu ip link set eth0 up.",
-  "Ping dua arah antara kedua node. Koneksi berhasil bila keduanya membalas.",
+  "Welcome to Caelia. Use New Node in the top-left to create your first node. There are three main kinds: router, switch, and machine.",
+  "Create two machine nodes (Alpine). Optionally use the Machine Wizard for username, password, DNS, and a static IP.",
+  "Click the first node, scroll to Ports and cabling, then click New cable network on ethernet 1.",
+  "Click the second node and choose its port (eth0 or eth1) with Connect here. You can also drag a cable from port dot to port dot.",
+  "Click either node and press Open Console Machine to open the QEMU serial terminal.",
+  "In the Alpine console, set a static IP if you did not use the wizard, for example: ip addr add 192.168.1.1/24 dev eth0, then ip link set eth0 up.",
+  "Ping both ways between the two nodes. The link works when both reply.",
 ];
+
+function LogoMark() {
+  return (
+    <div className="mx-auto flex size-12 items-center justify-center rounded-2xl border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-900" aria-hidden>
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none">
+        <circle cx="13" cy="13" r="8.5" stroke="#111111" strokeWidth="2.4" strokeDasharray="2.2 3.1" strokeLinecap="round" className="dark:stroke-neutral-100" style={{ stroke: "currentColor" }} />
+        <circle cx="13" cy="13" r="2.2" fill="currentColor" />
+      </svg>
+    </div>
+  );
+}
+
+const authInputCls = "w-full rounded-xl border border-neutral-200 bg-white px-3.5 py-2.5 text-[14px] outline-none transition focus:border-neutral-500 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100";
 
 export default function App() {
   const user = useStore((s) => s.user);
   const setUser = useStore((s) => s.setUser);
-  const workspace = useStore((s) => s.workspace);
   const loading = useStore((s) => s.loading);
-  const error = useStore((s) => s.error);
-  const setWorkspace = useStore((s) => s.setWorkspace);
   const setLoading = useStore((s) => s.setLoading);
+  const setWorkspace = useStore((s) => s.setWorkspace);
   const setError = useStore((s) => s.setError);
   const toast = useStore((s) => s.toast);
-  const selectNode = useStore((s) => s.selectNode);
-  const selectLink = useStore((s) => s.selectLink);
+  const theme = useStore((s) => s.theme);
+  const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -57,9 +68,6 @@ export default function App() {
     }
   }, [setWorkspace, setError]);
 
-  const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null);
-
-  // session check (first-run setup takes precedence over login)
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -68,10 +76,10 @@ export default function App() {
         if (cancelled) return;
         setSetupNeeded(st.needed);
         if (st.needed) { setLoading(false); return; }
-      } catch { /* status check gagal, lanjut ke sesi normal */ }
+      } catch { /* fall through to normal session check */ }
       try {
         const me = await api.me();
-        if (!cancelled) { setUser(me.username); }
+        if (!cancelled) setUser(me.username);
       } catch {
         if (!cancelled) { setUser(null); setLoading(false); }
       }
@@ -79,12 +87,12 @@ export default function App() {
     return () => { cancelled = true; };
   }, [setUser, setLoading]);
 
-  // initial load + empty-workspace tour
   useEffect(() => {
     if (!user) return;
     void refresh();
   }, [user, refresh]);
 
+  const workspace = useStore((s) => s.workspace);
   useEffect(() => {
     if (workspace && workspace.nodes.length === 0 && workspace.shapes.length === 0) {
       if (localStorage.getItem("caelia_tour_seen") !== "1" && useStore.getState().tourStep < 0) {
@@ -93,81 +101,85 @@ export default function App() {
     }
   }, [workspace]);
 
-  // realtime events
-  const wsRef = useRef<WebSocket | null>(null);
+  const prevNet = useRef(new Map<string, { rx: number; tx: number; t: number }>());
   useEffect(() => {
     if (!user) return;
     let closed = false;
     let retry: ReturnType<typeof setTimeout>;
     const connect = () => {
       const sock = new WebSocket(eventsWsUrl());
-      wsRef.current = sock;
       sock.onmessage = (e) => {
         try {
           const msg = JSON.parse(String(e.data));
           if (msg.type === "snapshot") {
             setWorkspace(msg.workspace);
           } else if (msg.type === "telemetry") {
-            useStore.getState().setTelemetry(msg.uid, msg.telemetry);
+            const st = useStore.getState();
+            st.setTelemetry(msg.uid, msg.telemetry);
+            const now = Date.now();
+            const prev = prevNet.current.get(msg.uid);
+            let rxRate = 0, txRate = 0;
+            if (prev) {
+              const dt = (now - prev.t) / 1000;
+              if (dt > 0) {
+                rxRate = Math.max(0, (msg.telemetry.rx_bytes - prev.rx) / dt);
+                txRate = Math.max(0, (msg.telemetry.tx_bytes - prev.tx) / dt);
+              }
+            }
+            prevNet.current.set(msg.uid, { rx: msg.telemetry.rx_bytes, tx: msg.telemetry.tx_bytes, t: now });
+            st.pushHistory(msg.uid, { t: now, cpu: msg.telemetry.cpu_percent ?? 0, ram: msg.telemetry.ram_mb ?? 0, rxRate, txRate });
           } else if (msg.type === "event") {
             const ev = msg.event;
             const interesting = ["node_crashed", "node_error", "export_done", "export_failed", "import_done", "link_state"];
-            if (interesting.includes(ev.kind)) toast(ev.message, ev.kind.includes("crash") || ev.kind.includes("error") || ev.kind.includes("failed") ? "error" : "info");
+            if (interesting.includes(ev.kind)) {
+              toast(ev.message, ev.kind.includes("crash") || ev.kind.includes("error") || ev.kind.includes("failed") ? "error" : "info");
+            }
             void refresh();
           } else if (msg.type === "link") {
             void refresh();
           }
-        } catch { /* ignore malformed */ }
+        } catch { /* ignore malformed messages */ }
       };
-      sock.onclose = () => {
-        if (!closed) retry = setTimeout(connect, 2000);
-      };
+      sock.onclose = () => { if (!closed) retry = setTimeout(connect, 2000); };
       sock.onerror = () => { try { sock.close(); } catch { /* noop */ } };
     };
     connect();
-    return () => { closed = true; clearTimeout(retry); wsRef.current?.close(); };
+    return () => { closed = true; clearTimeout(retry); };
   }, [user, refresh, setWorkspace, toast]);
 
+  const wrapClass = theme === "dark" ? "dark " : "";
+
   if (setupNeeded) {
-    return <Setup onOk={(u) => { setSetupNeeded(false); setUser(u); }} />;
+    return (
+      <div className={`${wrapClass}flex h-full items-center justify-center px-4 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100`}>
+        <Setup onOk={(u) => { setSetupNeeded(false); setUser(u); }} />
+      </div>
+    );
   }
 
   if (!user) {
     if (loading && getToken()) {
       return (
         <main className="flex h-full items-center justify-center">
-          <Spinner /> <span className="ml-3 text-sm text-neutral-500">Memuat sesi...</span>
+          <Spinner /> <span className="ml-3 text-sm text-neutral-500">Restoring session...</span>
         </main>
       );
     }
-    return <Login onOk={(u) => setUser(u)} />;
+    return (
+      <div className={`${wrapClass}flex h-full items-center justify-center px-4 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100`}>
+        <Login onOk={(u) => setUser(u)} />
+      </div>
+    );
   }
 
   return (
-    <div className="flex h-full flex-col">
-      <Toolbar onLogout={async () => { try { await api.logout(); } catch { /* noop */ } setToken(""); setUser(null); }} />
-      {error ? (
-        <div role="alert" className="mx-3 mt-2 flex items-center justify-between rounded-xl bg-red-50 px-4 py-2 text-[13px] text-red-800">
-          <span>Gagal memuat workspace: {error}</span>
-          <Button size="sm" variant="secondary" onPress={() => { setLoading(true); void refresh(); }}>Coba lagi</Button>
-        </div>
-      ) : null}
-      <div className="relative min-h-0 flex-1">
-        {loading ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2">
-            <Spinner />
-            <p className="text-sm text-neutral-500">Memuat workspace...</p>
-          </div>
-        ) : (
-          <Canvas onChanged={refresh} />
-        )}
-        <Inspector onChanged={refresh} />
-        <SelectionBar onChanged={refresh} />
-        <Tour />
-        <Toasts />
-      </div>
+    <div className={`${wrapClass}h-full text-neutral-900 dark:text-neutral-100`} style={{ background: theme === "dark" ? "#0a0a0b" : "#eeeeee" }}>
+      <Canvas onChanged={refresh} />
+      <Inspector onChanged={refresh} />
+      <Tour />
+      <Toasts />
       <CreateNodeModal onChanged={refresh} />
-      <ArchivesModal onChanged={refresh} />
+      <ConfigSheet onChanged={refresh} />
       <TerminalModal />
     </div>
   );
@@ -183,60 +195,49 @@ function Setup({ onOk }: { onOk: (u: string) => void }) {
 
   const submit = async () => {
     setErr("");
-    if (password !== confirm) { setErr("Konfirmasi password tidak sama."); return; }
-    if (password.length < 8) { setErr("Password minimal 8 karakter."); return; }
+    if (password !== confirm) { setErr("Password confirmation does not match."); return; }
+    if (password.length < 8) { setErr("Password must be at least 8 characters."); return; }
     setBusy(true);
     try {
       const r = await api.setup(key, username, password);
       setToken(r.token);
       onOk(r.username);
     } catch (e: any) {
-      setErr(e instanceof ApiError && e.status === 429 ? e.message : "Setup gagal. Periksa setup key, username (min. 3 karakter), dan password (min. 8 karakter).");
+      setErr(e instanceof ApiError && e.status === 429 ? e.message : "Setup failed. Check the setup key from the server operator, username (min. 3 chars), and password (min. 8 chars).");
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <main className="flex h-full items-center justify-center px-4">
-      <form
-        className="w-full max-w-[380px] rounded-2xl bg-white p-6 shadow-xl"
-        onSubmit={(e) => { e.preventDefault(); void submit(); }}
-      >
-        <h1 className="text-xl font-bold">Setup Pertama Caelia</h1>
-        <p className="mb-4 mt-1 text-[13px] leading-relaxed text-neutral-500">
-          Belum ada akun di server ini. Masukkan <b>setup key</b> dari operator server
-          (variabel <span className="mono">CAELIA_SETUP_KEY</span> di backend, atau yang tercetak
-          sekali di log server), lalu tentukan username dan password kamu.
-          Setelah setup selesai, halaman ini tidak akan muncul lagi.
+    <motion.form
+      initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, ease: "easeOut" }}
+      className="w-full max-w-[400px] rounded-[28px] border border-neutral-200/80 bg-white px-8 py-9 shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      onSubmit={(e) => { e.preventDefault(); void submit(); }}
+    >
+      <LogoMark />
+      <h1 className="mt-5 text-center text-[23px] font-medium tracking-tight">Welcome to Caelia</h1>
+      <p className="mx-auto mt-1.5 max-w-[300px] text-center text-[13px] leading-relaxed text-neutral-400">
+        First time here? Enter the setup key held by your server operator, then create your account.
+      </p>
+      <div className="mt-6 space-y-2.5">
+        <input className={authInputCls} value={key} onChange={(e) => setKey(e.target.value)} placeholder="Setup key (from the backend)" aria-label="Setup key" autoComplete="off" />
+        <input className={authInputCls} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" aria-label="New username" autoComplete="username" />
+        <input className={authInputCls} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password (min. 8 characters)" aria-label="New password" autoComplete="new-password" />
+        <input className={authInputCls} type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Confirm password" aria-label="Confirm password" autoComplete="new-password" />
+        {err ? <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-[13px] text-red-700 dark:bg-red-950/50 dark:text-red-200">{err}</p> : null}
+        <button
+          type="submit"
+          disabled={busy || !key || !username || !password || !confirm}
+          className="h-11 w-full cursor-pointer rounded-full bg-neutral-900 text-[14px] font-medium text-white transition hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+        >
+          {busy ? "Creating account..." : "Create account and sign in"}
+        </button>
+        <p className="pt-1 text-center text-[11px] leading-relaxed text-neutral-400">
+          Wrong setup keys are rate limited like logins: 5 per minute, 20 per 5 minutes per device.
         </p>
-        <div className="space-y-3">
-          <TextField aria-label="Setup key">
-            <Label>Setup key (dari backend)</Label>
-            <Input value={key} onChange={(e) => setKey((e.target as HTMLInputElement).value)} autoComplete="off" />
-          </TextField>
-          <TextField aria-label="Username baru">
-            <Label>Username baru</Label>
-            <Input value={username} onChange={(e) => setUsername((e.target as HTMLInputElement).value)} autoComplete="username" />
-          </TextField>
-          <TextField aria-label="Password baru">
-            <Label>Password baru (min. 8 karakter)</Label>
-            <Input type="password" value={password} onChange={(e) => setPassword((e.target as HTMLInputElement).value)} autoComplete="new-password" />
-          </TextField>
-          <TextField aria-label="Konfirmasi password">
-            <Label>Konfirmasi password</Label>
-            <Input type="password" value={confirm} onChange={(e) => setConfirm((e.target as HTMLInputElement).value)} autoComplete="new-password" />
-          </TextField>
-          {err ? <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-700">{err}</p> : null}
-          <Button className="w-full" type="submit" isDisabled={busy || !key || !username || !password || !confirm}>
-            {busy ? "Menyimpan..." : "Selesaikan setup"}
-          </Button>
-          <p className="text-[11px] leading-relaxed text-neutral-400">
-            Percobaan setup key yang salah dibatasi seperti login: 5 kali per menit, 20 kali per 5 menit per perangkat.
-          </p>
-        </div>
-      </form>
-    </main>
+      </div>
+    </motion.form>
   );
 }
 
@@ -254,84 +255,65 @@ function Login({ onOk }: { onOk: (u: string) => void }) {
       setToken(r.token);
       onOk(r.username);
     } catch (e: any) {
-      setErr(e instanceof ApiError && e.status === 429 ? e.message : "Login gagal. Periksa username dan password.");
+      setErr(e instanceof ApiError && e.status === 429 ? e.message : "Sign in failed. Check your username and password.");
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <main className="flex h-full items-center justify-center px-4">
-      <form
-        className="w-full max-w-[360px] rounded-2xl bg-white p-6 shadow-xl"
-        onSubmit={(e) => { e.preventDefault(); void submit(); }}
-      >
-        <h1 className="text-xl font-bold">Caelia</h1>
-        <p className="mb-4 mt-1 text-[13px] text-neutral-500">
-          Simulator topologi jaringan berbasis QEMU/KVM. Satu workspace, langsung kerja.
-        </p>
-        <div className="space-y-3">
-          <TextField aria-label="Username">
-            <Label>Username</Label>
-            <Input value={username} onChange={(e) => setUsername((e.target as HTMLInputElement).value)} autoComplete="username" />
-          </TextField>
-          <TextField aria-label="Password">
-            <Label>Password</Label>
-            <Input type="password" value={password} onChange={(e) => setPassword((e.target as HTMLInputElement).value)} autoComplete="current-password" />
-          </TextField>
-          {err ? <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-700">{err}</p> : null}
-          <Button className="w-full" type="submit" isDisabled={busy || !username || !password}>
-            {busy ? "Masuk..." : "Login"}
-          </Button>
-          <p className="text-[11px] text-neutral-400">Batas percobaan login: 5 kali per menit, 20 kali per 5 menit per perangkat.</p>
+    <motion.form
+      initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, ease: "easeOut" }}
+      className="w-full max-w-[400px] rounded-[28px] border border-neutral-200/80 bg-white px-8 py-9 shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      onSubmit={(e) => { e.preventDefault(); void submit(); }}
+    >
+      <LogoMark />
+      <h1 className="mt-5 text-center text-[23px] font-medium tracking-tight">Welcome back</h1>
+      <p className="mt-1.5 text-center text-[13px] text-neutral-400">Sign in to your single workspace.</p>
+      <div className="mt-6 space-y-2.5">
+        <input className={authInputCls} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Username" aria-label="Username" autoComplete="username" />
+        <input className={authInputCls} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" aria-label="Password" autoComplete="current-password" />
+        {err ? <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-[13px] text-red-700 dark:bg-red-950/50 dark:text-red-200">{err}</p> : null}
+        <button
+          type="submit"
+          disabled={busy || !username || !password}
+          className="h-11 w-full cursor-pointer rounded-full bg-neutral-900 text-[14px] font-medium text-white transition hover:bg-neutral-700 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-white dark:text-neutral-900 dark:hover:bg-neutral-200"
+        >
+          {busy ? "Signing in..." : "Sign in"}
+        </button>
+        <div className="flex items-center gap-3 pt-1" aria-hidden>
+          <span className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
+          <span className="text-[11px] text-neutral-400">single workspace</span>
+          <span className="h-px flex-1 bg-neutral-200 dark:bg-neutral-800" />
         </div>
-      </form>
-    </main>
-  );
-}
-
-function Toolbar({ onLogout }: { onLogout: () => Promise<void> }) {
-  const ws = useStore((s) => s.workspace);
-  const user = useStore((s) => s.user);
-  const setCreateOpen = useStore((s) => s.setCreateOpen);
-  const setArchivesOpen = useStore((s) => s.setArchivesOpen);
-  const setTourStep = useStore((s) => s.setTourStep);
-  const toast = useStore((s) => s.toast);
-  const host = ws?.host;
-  return (
-    <header className="z-20 flex items-center gap-2 border-b border-neutral-200/70 bg-white/80 px-3 py-2 backdrop-blur">
-      <span className="text-[15px] font-bold">Caelia</span>
-      <Chip size="sm" variant="soft">{ws?.workspace_name ?? "..."}</Chip>
-      {host ? (
-        <span className="hidden text-[11px] text-neutral-400 md:inline">
-          {host.cpu_count} CPU host · KVM {host.kvm ? "tersedia" : "tidak terdeteksi"} · TUN {host.networking ? "tersedia" : "tidak terdeteksi"}
-        </span>
-      ) : null}
-      <div className="flex-1" />
-      <Button size="sm" onPress={() => setCreateOpen(true)}>
-        <CirclePlus className="size-4" /> New node
-      </Button>
-      <Button size="sm" variant="secondary" onPress={() => setArchivesOpen(true)}>
-        <FolderOpen className="size-4" /> Backup / Arsip
-      </Button>
-      <Button size="sm" variant="tertiary" onPress={() => setTourStep(0)}>Tour</Button>
-      <span className="hidden text-[12px] text-neutral-500 sm:inline">{user}</span>
-      <Button size="sm" variant="tertiary" onPress={() => void onLogout()}>
-        <ArrowRightFromLine className="size-4" /> Logout
-      </Button>
-    </header>
+        <p className="text-center text-[11px] leading-relaxed text-neutral-400">
+          Login attempts are limited to 5 per minute and 20 per 5 minutes per device.
+        </p>
+      </div>
+    </motion.form>
   );
 }
 
 function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const ws = useStore((s) => s.workspace);
+  const loading = useStore((s) => s.loading);
+  const error = useStore((s) => s.error);
+  const setLoading = useStore((s) => s.setLoading);
+  const theme = useStore((s) => s.theme);
+  const setTheme = useStore((s) => s.setTheme);
+  const user = useStore((s) => s.user);
+  const setUser = useStore((s) => s.setUser);
   const toast = useStore((s) => s.toast);
   const selectNode = useStore((s) => s.selectNode);
   const selectLink = useStore((s) => s.selectLink);
-  const [rfNodes, setRfNodes] = useState<Node[]>([]);
+  const setCreateOpen = useStore((s) => s.setCreateOpen);
+  const setConfigOpen = useStore((s) => s.setConfigOpen);
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [rfSelected, setRfSelected] = useState<string[]>([]);
+  const dragging = useRef(false);
 
-  const { nodes, edges, connectedMap } = useMemo(() => {
+  const derived = useMemo(() => {
     const connected: Record<string, boolean> = {};
     const edgeList: Edge[] = (ws?.links ?? []).map((l) => {
       const src = ws?.nodes.find((n) => n.uid === l.source.node_id);
@@ -354,17 +336,10 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     });
     const nodeList: Node[] = [];
     for (const r of ws?.racks ?? []) {
-      nodeList.push({
-        id: r.id, type: "rack", position: { x: r.x, y: r.y },
-        width: r.width, height: r.height, draggable: false, selectable: true,
-        zIndex: -1, data: { rack: r },
-      });
+      nodeList.push({ id: r.id, type: "rack", position: { x: r.x, y: r.y }, width: r.width, height: r.height, draggable: false, zIndex: -1, data: { rack: r } });
     }
     for (const sh of ws?.shapes ?? []) {
-      nodeList.push({
-        id: sh.id, type: "shape", position: { x: sh.x, y: sh.y },
-        data: { shape: sh },
-      });
+      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, data: { shape: sh } });
     }
     for (const n of ws?.nodes ?? []) {
       const conn: Record<string, boolean> = {};
@@ -373,32 +348,38 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         id: n.uid,
         type: n.type === "passive" ? "passive" : "vm",
         position: { x: n.position.x, y: n.position.y },
+        selected: rfSelected.includes(n.uid) || undefined,
         data: { node: n, connected: conn },
       });
     }
-    return { nodes: nodeList, edges: edgeList, connectedMap: connected };
+    return { nodeList, edgeList };
+    // rfSelected intentionally excluded: selection is owned by React Flow state
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ws]);
 
-  // keep local nodes in sync when workspace changes and user is not dragging
-  const dragging = useRef(false);
   useEffect(() => {
-    if (!dragging.current) setRfNodes(nodes);
-  }, [nodes]);
+    if (!dragging.current) {
+      setNodes((prev) => {
+        // preserve live positions while React Flow owns them between refreshes
+        const pos = new Map(prev.map((n) => [n.id, n.position]));
+        return derived.nodeList.map((n) => (pos.has(n.id) && !dragging.current ? { ...n, position: pos.get(n.id)! } : n));
+      });
+    }
+  }, [derived, setNodes]);
 
-  const onNodesChange = useCallback((changes: NodeChange[]) => {
-    setRfNodes((nds) => applyNodeChanges(changes, nds));
-  }, []);
+  useEffect(() => { setEdges(derived.edgeList); }, [derived, setEdges]);
 
   const onConnect = useCallback(
     async (c: Connection) => {
       if (!c.source || !c.target || !c.sourceHandle || !c.targetHandle) return;
+      if (c.source === c.target) { toast("A node cannot connect to itself", "error"); return; }
       try {
         await api.createLink({
           source: { node_id: c.source, port_id: c.sourceHandle },
           target: { node_id: c.target, port_id: c.targetHandle },
           media: { profile: "cat6-1g", rate_mbps: 1000, tx_dbm: 0, rx_dbm: 0, loss_db: 0, rx_sensitivity_dbm: -24, flapping: false },
         });
-        toast("Kabel terhubung", "success");
+        toast("Cable connected", "success");
         await onChanged();
       } catch (e: any) {
         toast(e.message, "error");
@@ -407,59 +388,123 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     [onChanged, toast],
   );
 
-  if (!ws) return null;
+  const logout = async () => {
+    try { await api.logout(); } catch { /* noop */ }
+    setToken("");
+    setUser(null);
+  };
 
-  const empty = ws.nodes.length === 0 && ws.shapes.length === 0;
+  if (loading && !ws) {
+    return (
+      <main className="flex h-full items-center justify-center gap-2">
+        <Spinner /> <span className="text-sm text-neutral-500">Loading workspace...</span>
+      </main>
+    );
+  }
+
+  const empty = ws !== null && ws.nodes.length === 0 && ws.shapes.length === 0 && !error;
 
   return (
-    <div className="relative h-full w-full" style={{ minHeight: 320 }}>
+    <main className="relative h-full w-full" aria-label="Workspace canvas">
       <ReactFlow
-        nodes={rfNodes}
+        nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
+        onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        nodesDraggable
+        nodesConnectable
+        elementsSelectable
+        zoomOnScroll
+        panOnDrag
         onSelectionChange={({ nodes: sel }) => setRfSelected(sel.map((n) => n.id))}
         onNodeClick={(_, n) => { if (n.type === "vm" || n.type === "passive") selectNode(n.id); }}
-        onNodeDoubleClick={() => { /* fokus saja, detail dibuka dari klik tunggal */ }}
         onEdgeClick={(_, e) => selectLink(e.id)}
-        onPaneClick={() => { selectNode(null); selectLink(null); }}
+        onPaneClick={() => { selectNode(null); selectLink(null); setRfSelected([]); }}
         onNodeDragStart={() => { dragging.current = true; }}
         onNodeDragStop={async (_, n) => {
           dragging.current = false;
           const abs = (n as any).positionAbsolute ?? n.position;
-          try {
-            await api.patchNode(n.id, { position: { x: abs.x, y: abs.y, z: 0 } });
-          } catch { /* posisi akan disinkronkan ulang saat refresh */ }
+          if (n.type === "vm" || n.type === "passive") {
+            try { await api.patchNode(n.id, { position: { x: abs.x, y: abs.y, z: 0 } }); }
+            catch { /* next refresh resyncs */ }
+          }
         }}
         fitView
-        colorMode="light"
+        colorMode={theme}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={24} size={1.4} color="#c9c9c9" />
-        <Controls position="bottom-left" />
-        <MiniMap position="bottom-right" pannable zoomable style={{ background: "#f7f7f7" }} />
+        <Background variant={BackgroundVariant.Dots} gap={24} size={1.4} color={theme === "dark" ? "#2e2e33" : "#c9c9c9"} />
+        <MiniMap position="bottom-right" pannable zoomable style={{ background: theme === "dark" ? "#171717" : "#f7f7f7", borderRadius: 12 }} />
       </ReactFlow>
-      {empty ? (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <div className="rounded-2xl bg-white/85 px-6 py-5 text-center shadow-lg">
-            <p className="text-[15px] font-semibold">Workspace kosong</p>
-            <p className="mt-1 text-[13px] text-neutral-500">
-              Klik <b>New node</b> untuk membuat node pertama, atau ikuti Tour singkat di kiri bawah.
-            </p>
-          </div>
+
+      {/* Floating top-left actions */}
+      <div className="absolute left-3 top-3 z-30 flex gap-2">
+        <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
+          <Button size="sm" className="rounded-full bg-neutral-900 text-white shadow-lg dark:bg-white dark:text-neutral-900" onPress={() => setCreateOpen(true)}>
+            <CirclePlus className="size-4" /> New Node
+          </Button>
+        </motion.div>
+        <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
+          <Button size="sm" variant="secondary" className="rounded-full bg-white/90 shadow-lg backdrop-blur dark:bg-neutral-800/90" onPress={() => setConfigOpen(true)}>
+            <Gear className="size-4" /> Config
+          </Button>
+        </motion.div>
+      </div>
+
+      {/* Floating top-right actions */}
+      <div className="absolute right-3 top-3 z-30 flex items-center gap-2">
+        <button
+          type="button"
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          title={theme === "dark" ? "Light theme" : "Dark theme"}
+          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-neutral-900 shadow-lg transition hover:scale-105 dark:bg-white"
+        >
+          <span className="block size-4 rounded-full border-2 border-white dark:border-neutral-900" style={{ background: theme === "dark" ? "#0a0a0b" : "linear-gradient(90deg, #fff 50%, #111 50%)", borderColor: theme === "dark" ? "#0a0a0b" : "#fff" }} aria-hidden />
+        </button>
+        <Button size="sm" variant="danger" className="rounded-full bg-red-600 text-white shadow-lg" onPress={() => void logout()}>
+          <ArrowRightFromLine className="size-4" /> Logout
+        </Button>
+      </div>
+
+      {error ? (
+        <div role="alert" className="absolute left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full bg-red-600 px-4 py-2 text-[13px] text-white shadow-xl">
+          <span>Failed to load workspace: {error}</span>
+          <button type="button" className="cursor-pointer rounded-full bg-white/20 px-2.5 py-1 font-medium" onClick={() => { setLoading(true); void onChanged(); }}>Retry</button>
         </div>
       ) : null}
-      <SelectionBarInner selected={rfSelected} onChanged={onChanged} />
-    </div>
-  );
-}
 
-function SelectionBar({ onChanged }: { onChanged: () => Promise<void> }) {
-  // handled inside Canvas (needs RF selection); this wrapper stays empty
-  void onChanged;
-  return null;
+      {empty ? (
+        <div className="absolute inset-0 z-10 flex items-center justify-center">
+          <motion.button
+            type="button"
+            aria-label="Get started with new node"
+            onClick={() => setCreateOpen(true)}
+            initial={{ opacity: 0, scale: 0.94 }}
+            animate={{ opacity: 1, scale: 1 }}
+            whileHover={{ scale: 1.04 }}
+            whileTap={{ scale: 0.97 }}
+            transition={{ duration: 0.22 }}
+            className="flex cursor-pointer flex-col items-center gap-3"
+          >
+            <span className="flex size-[88px] items-center justify-center rounded-[4px] border-[3px] border-dashed border-neutral-400 text-[44px] font-light leading-none text-neutral-500 dark:border-neutral-500 dark:text-neutral-400" aria-hidden>
+              +
+            </span>
+            <span className="text-[14px] text-neutral-500 dark:text-neutral-400">Get started with new node</span>
+          </motion.button>
+        </div>
+      ) : null}
+
+      <div className="pointer-events-none absolute bottom-3 left-3 z-10 text-[11px] text-neutral-400 dark:text-neutral-500">
+        {ws?.workspace_name ?? "workspace"} · {ws?.nodes.length ?? 0} nodes · {user ?? ""}
+      </div>
+
+      <SelectionBarInner selected={rfSelected} onChanged={onChanged} />
+    </main>
+  );
 }
 
 function SelectionBarInner({ selected, onChanged }: { selected: string[]; onChanged: () => Promise<void> }) {
@@ -473,35 +518,39 @@ function SelectionBarInner({ selected, onChanged }: { selected: string[]; onChan
   const batch = async (action: string) => {
     try {
       await api.batchPower(nodeUids, action);
-      toast(`Batch ${action} selesai untuk ${nodeUids.length} node`, "success");
+      toast(`Batch ${action} applied to ${nodeUids.length} nodes`, "success");
       await onChanged();
     } catch (e: any) { toast(e.message, "error"); }
   };
 
   return (
-    <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-2xl bg-white px-3 py-2 shadow-xl" role="toolbar" aria-label="Aksi seleksi">
+    <motion.div
+      initial={{ y: -14, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
+      className="absolute left-1/2 top-14 z-30 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-full border border-neutral-200/70 bg-white px-3 py-2 shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      role="toolbar" aria-label="Selection actions"
+    >
       <span className="text-[13px] font-semibold">As selection ({nodeUids.length})</span>
       <input
-        aria-label="Nama rack"
-        className="w-36 rounded-lg border border-neutral-200 px-2 py-1 text-[12px]"
-        placeholder="Nama rack"
+        aria-label="Rack name"
+        className="w-32 rounded-full border border-neutral-200 px-2.5 py-1 text-[12px] dark:border-neutral-700 dark:bg-neutral-800"
+        placeholder="Rack name"
         value={rackName}
         onChange={(e) => setRackName(e.target.value)}
       />
-      <Button size="sm" variant="secondary" onPress={async () => {
+      <Button size="sm" variant="secondary" className="rounded-full" onPress={async () => {
         try {
           await api.groupRack({ name: rackName || "Rack", node_uids: nodeUids });
-          toast("Rack dibuat", "success");
+          toast("Rack created", "success");
           await onChanged();
         } catch (e: any) { toast(e.message, "error"); }
       }}>Group to rack</Button>
       {rackId ? (
-        <Button size="sm" variant="secondary" onPress={async () => { await api.ungroupRack(rackId); toast("Rack dilepas", "success"); await onChanged(); }}>Ungroup</Button>
+        <Button size="sm" variant="secondary" className="rounded-full" onPress={async () => { await api.ungroupRack(rackId); toast("Rack released", "success"); await onChanged(); }}>Ungroup</Button>
       ) : null}
-      <Button size="sm" onPress={() => void batch("start")}>Turn on all</Button>
-      <Button size="sm" variant="secondary" onPress={() => void batch("shutdown")}>Shutdown all</Button>
-      <Button size="sm" variant="tertiary" className="text-red-600" onPress={() => void batch("force_off")}>Turn off all (force)</Button>
-    </div>
+      <Button size="sm" className="rounded-full" onPress={() => void batch("start")}>Turn on all</Button>
+      <Button size="sm" variant="secondary" className="rounded-full" onPress={() => void batch("shutdown")}>Shutdown all</Button>
+      <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => void batch("force_off")}>Turn off all (force)</Button>
+    </motion.div>
   );
 }
 
@@ -511,18 +560,25 @@ function Tour() {
   if (step < 0) return null;
   const done = () => { localStorage.setItem("caelia_tour_seen", "1"); setTourStep(-1); };
   return (
-    <div className="absolute bottom-14 left-3 z-30 w-[330px] max-w-[90vw] rounded-2xl bg-white p-4 shadow-xl" role="dialog" aria-label="Panduan awal">
-      <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Tour {step + 1}/{TOUR_STEPS.length}</p>
-      <p className="mt-1 text-[13px] leading-relaxed">{TOUR_STEPS[step]}</p>
-      <div className="mt-3 flex gap-2">
-        {step < TOUR_STEPS.length - 1 ? (
-          <Button size="sm" onPress={() => setTourStep(step + 1)}>Lanjut</Button>
-        ) : (
-          <Button size="sm" onPress={done}>Selesai</Button>
-        )}
-        <Button size="sm" variant="tertiary" onPress={done}>Lewati tour</Button>
-      </div>
-    </div>
+    <AnimatePresence>
+      <motion.div
+        key={step}
+        initial={{ y: 16, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 8, opacity: 0 }} transition={{ duration: 0.2 }}
+        className="absolute bottom-10 left-3 z-30 w-[330px] max-w-[90vw] rounded-2xl border border-neutral-200/70 bg-white p-4 shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+        role="dialog" aria-label="Getting started tour"
+      >
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Tour {step + 1}/{TOUR_STEPS.length}</p>
+        <p className="mt-1 text-[13px] leading-relaxed">{TOUR_STEPS[step]}</p>
+        <div className="mt-3 flex gap-2">
+          {step < TOUR_STEPS.length - 1 ? (
+            <Button size="sm" className="rounded-full" onPress={() => setTourStep(step + 1)}>Next</Button>
+          ) : (
+            <Button size="sm" className="rounded-full" onPress={done}>Done</Button>
+          )}
+          <Button size="sm" variant="tertiary" className="rounded-full" onPress={done}>Skip tour</Button>
+        </div>
+      </motion.div>
+    </AnimatePresence>
   );
 }
 
@@ -530,22 +586,22 @@ function Toasts() {
   const toasts = useStore((s) => s.toasts);
   const dismiss = useStore((s) => s.dismissToast);
   return (
-    <div className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[340px] max-w-[92vw] flex-col gap-2" aria-live="polite">
-      {toasts.map((t) => (
-        <button
-          key={t.id}
-          type="button"
-          onClick={() => dismiss(t.id)}
-          className={`pointer-events-auto cursor-pointer rounded-xl px-3 py-2 text-left text-[13px] shadow-lg ${
-            t.kind === "error" ? "bg-red-600 text-white" : t.kind === "success" ? "bg-neutral-900 text-white" : "bg-white text-neutral-800"
-          }`}
-        >
-          {t.text}
-        </button>
-      ))}
+    <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[340px] max-w-[92vw] flex-col gap-2" aria-live="polite">
+      <AnimatePresence>
+        {toasts.map((t) => (
+          <motion.button
+            key={t.id}
+            type="button"
+            initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 24 }}
+            onClick={() => dismiss(t.id)}
+            className={`pointer-events-auto cursor-pointer rounded-2xl px-3.5 py-2.5 text-left text-[13px] shadow-xl ${
+              t.kind === "error" ? "bg-red-600 text-white" : t.kind === "success" ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "bg-white text-neutral-800 dark:bg-neutral-800 dark:text-neutral-100"
+            }`}
+          >
+            {t.text}
+          </motion.button>
+        ))}
+      </AnimatePresence>
     </div>
   );
 }
-
-// keep nodeByUid import used for tree-shaken builds
-void nodeByUid;

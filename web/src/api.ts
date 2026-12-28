@@ -74,6 +74,9 @@ export const api = {
   exportArchive: (body: unknown) =>
     req<{ job_id: string; status: string }>("/api/archive/export", { method: "POST", body: JSON.stringify(body) }),
   deleteArchive: (name: string) => req(`/api/archives/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  baseImages: () => req<any[]>("/api/base-images"),
+  deleteBaseImage: (name: string) => req(`/api/base-images/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  storage: () => req<any>("/api/storage"),
   job: (id: string) => req<any>(`/api/jobs/${id}`),
   events: (limit = 100) => req<any[]>(`/api/events?limit=${limit}`),
 };

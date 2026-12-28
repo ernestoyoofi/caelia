@@ -188,14 +188,14 @@ func (m *Manager) Import(r io.Reader, detectEncrypted func(r io.Reader) (io.Read
 			}
 			dec, err := age.Decrypt(src, id)
 			if err != nil {
-				return nil, fmt.Errorf("dekripsi age gagal: %w", err)
+				return nil, fmt.Errorf("age decryption failed: %w", err)
 			}
 			src = dec
 		}
 	}
 	gz, err := gzip.NewReader(src)
 	if err != nil {
-		return nil, fmt.Errorf("bukan gzip yang valid: %w", err)
+		return nil, fmt.Errorf("not valid gzip: %w", err)
 	}
 	defer gz.Close()
 	if err := os.MkdirAll(staging, 0o750); err != nil {
@@ -212,7 +212,7 @@ func (m *Manager) Import(r io.Reader, detectEncrypted func(r io.Reader) (io.Read
 			return nil, err
 		}
 		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
-			return nil, fmt.Errorf("entri symlink/link ditolak: %s", hdr.Name)
+			return nil, fmt.Errorf("symlink/link entry rejected: %s", hdr.Name)
 		}
 		target, err := validator.SafeTarEntry(hdr.Name, staging)
 		if err != nil {
@@ -247,7 +247,7 @@ func (m *Manager) Import(r io.Reader, detectEncrypted func(r io.Reader) (io.Read
 		}
 	}
 	if res.WorkspaceJSON == nil {
-		return nil, fmt.Errorf("caelia-workspace.json tidak ditemukan di arsip")
+		return nil, fmt.Errorf("caelia-workspace.json not found in archive")
 	}
 	return res, nil
 }
@@ -260,7 +260,7 @@ func parseAgeIdentity(s string) (age.Identity, error) {
 	if id, err := agessh.ParseIdentity([]byte(s)); err == nil {
 		return id, nil
 	}
-	return nil, fmt.Errorf("format kunci .open.caeliaboard tidak dikenal (AGE-SECRET-KEY-1...)")
+	return nil, fmt.Errorf("unrecognized .open.caeliaboard key format (expected AGE-SECRET-KEY-1...)")
 }
 
 // DetectAge peeks the stream for the age header. It buffers the prefix so the

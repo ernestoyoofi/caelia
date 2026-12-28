@@ -1,35 +1,58 @@
+@import "@fontsource/geist-sans/400.css";
+@import "@fontsource/geist-sans/500.css";
+@import "@fontsource/geist-sans/600.css";
+@import "@fontsource/geist-mono/400.css";
+@import "@fontsource/geist-mono/500.css";
 @import "tailwindcss";
 @import "@heroui/styles";
 @import "@xyflow/react/dist/style.css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 html, body, #root {
   height: 100%;
   margin: 0;
-  background: #eeeeee;
-  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  color: #111111;
+  font-family: "Geist Sans", Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
+body { background: #eeeeee; color: #111111; }
+.dark body, body.dark { background: #0a0a0b; color: #f4f4f5; }
+.dark { color-scheme: dark; }
 
-.react-flow__background { background: #eeeeee; }
+button, a, select, input[type="checkbox"], input[type="radio"], label:has(input) { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+.focus-visible:focus-visible, button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid #111111;
+  outline-offset: 2px;
+}
+.dark button:focus-visible, .dark input:focus-visible, .dark select:focus-visible, .dark textarea:focus-visible { outline-color: #f4f4f5; }
+
+.react-flow__background { background: transparent; }
 
 .caelia-node {
   width: 232px;
   background: #ffffff;
   border-radius: 14px;
-  box-shadow: 0 1px 2px rgba(16, 16, 20, 0.06), 0 8px 24px rgba(16, 16, 20, 0.05);
-  border: 1px solid rgba(17, 17, 17, 0.04);
+  box-shadow: 0 1px 2px rgba(16, 16, 20, 0.05);
+  border: 1px solid rgba(17, 17, 17, 0.06);
   overflow: visible;
   user-select: none;
+  color: #111111;
 }
-.caelia-node.selected { outline: 1.5px solid #111111; outline-offset: 0; }
+.caelia-node.selected { outline: 1.5px solid #111111; }
+.dark .caelia-node { background: #1b1b1f; border-color: rgba(255,255,255,.09); color: #f4f4f5; }
+.dark .caelia-node.selected { outline-color: #f4f4f5; }
 .caelia-node .row {
   display: flex; justify-content: space-between; align-items: center;
   background: #f4f4f4; border-radius: 8px; padding: 4px 8px; margin-top: 4px;
   font-size: 11px; line-height: 1.35;
 }
+.dark .caelia-node .row { background: #26262c; }
 .caelia-node .row .k { color: #8a8a8a; }
-.caelia-node .row .v { color: #111111; font-weight: 500; text-align: right; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.dark .caelia-node .row .k { color: #a1a1aa; }
+.caelia-node .row .v { color: inherit; font-weight: 500; text-align: right; }
+.mono { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 .handle-dot {
   width: 11px !important; height: 11px !important;
@@ -38,15 +61,25 @@ html, body, #root {
   background: #ffffff !important;
   transition: transform .12s ease;
 }
+.dark .handle-dot { border-color: #f4f4f5 !important; background: #1b1b1f !important; }
 .handle-dot.connected { background: #111111 !important; }
+.dark .handle-dot.connected { background: #f4f4f5 !important; }
 .handle-dot:hover { transform: scale(1.25); }
 
 .rack-node {
   border-radius: 16px;
   border: 1.5px dashed rgba(17,17,17,.28);
   background: rgba(255,255,255,.45);
+  color: #404040;
 }
+.dark .rack-node { border-color: rgba(255,255,255,.25); background: rgba(255,255,255,.04); color: #d4d4d8; }
 .shape-node { border-radius: 8px; }
+.dark .shape-node { background: rgba(255,255,255,.04) !important; color: #f4f4f5; }
 
 .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #d4d4d4; border-radius: 3px; }
+.dark .scroll-thin::-webkit-scrollbar-thumb { background: #3f3f46; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

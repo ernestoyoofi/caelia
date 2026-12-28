@@ -34,26 +34,26 @@ func defaultMedia() store.Media {
 func (s *Server) validateLinkEnds(req linkReq) (src, dst *store.Node, err error) {
 	src, err = s.Store.GetNode(req.Source.NodeID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("source node tidak ditemukan")
+		return nil, nil, fmt.Errorf("source node not found")
 	}
 	dst, err = s.Store.GetNode(req.Target.NodeID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("target node tidak ditemukan")
+		return nil, nil, fmt.Errorf("target node not found")
 	}
 	if !portExists(src, req.Source.PortID) {
-		return nil, nil, fmt.Errorf("source port %s tidak ada di %s", req.Source.PortID, src.Name)
+		return nil, nil, fmt.Errorf("source port %s does not exist on %s", req.Source.PortID, src.Name)
 	}
 	if !portExists(dst, req.Target.PortID) {
-		return nil, nil, fmt.Errorf("target port %s tidak ada di %s", req.Target.PortID, dst.Name)
+		return nil, nil, fmt.Errorf("target port %s does not exist on %s", req.Target.PortID, dst.Name)
 	}
 	links, _ := s.Store.Links()
 	for _, l := range links {
 		if (l.Source.NodeID == req.Source.NodeID && l.Source.PortID == req.Source.PortID) ||
 			(l.Target.NodeID == req.Target.NodeID && l.Target.PortID == req.Target.PortID) {
-			return nil, nil, fmt.Errorf("port sudah terpakai oleh link %s", l.ID)
+			return nil, nil, fmt.Errorf("port already used by link %s", l.ID)
 		}
 		if comboConflict(src, req.Source) || comboConflict(dst, req.Target) {
-			return nil, nil, fmt.Errorf("port combo sudah dipakai sisi lain (mutual exclusion)")
+			return nil, nil, fmt.Errorf("combo port already uses its other side (mutual exclusion)")
 		}
 	}
 	return src, dst, nil
@@ -85,12 +85,12 @@ func (s *Server) applyComboSocket(n *store.Node, e store.End, media store.Media)
 
 func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	if s.exportBusy() {
-		writeErr(w, 409, "export sedang berjalan")
+		writeErr(w, 409, "export in progress")
 		return
 	}
 	var req linkReq
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	src, dst, err := s.validateLinkEnds(req)
@@ -145,7 +145,7 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cur == nil {
-		writeErr(w, 404, "link tidak ditemukan")
+		writeErr(w, 404, "link not found")
 		return
 	}
 	var req struct {
@@ -154,7 +154,7 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 		Media  *store.Media  `json:"media,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	ctx := context.Background()
@@ -229,12 +229,12 @@ func (s *Server) handleGroupRack(w http.ResponseWriter, r *http.Request) {
 		H       float64  `json:"height"`
 	}
 	if err := decode(r, &raw); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	_ = req
 	if len(raw.NodeIDs) == 0 {
-		writeErr(w, 400, "node_uids wajib diisi")
+		writeErr(w, 400, "node_uids is required")
 		return
 	}
 	id := "rack-" + uuid.Must(uuid.NewV7()).String()[:8]
@@ -284,7 +284,7 @@ func (s *Server) handleGroupRack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.Emit("rack_grouped", "", fmt.Sprintf("%s dibuat dari %d node", name, len(raw.NodeIDs)))
+	s.Emit("rack_grouped", "", fmt.Sprintf("%s created from %d nodes", name, len(raw.NodeIDs)))
 	writeJSON(w, 201, rk)
 }
 
@@ -294,7 +294,7 @@ func (s *Server) handleRenameRack(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	if err := decode(r, &req); err != nil || req.Name == "" {
-		writeErr(w, 400, "nama wajib diisi")
+		writeErr(w, 400, "name is required")
 		return
 	}
 	racks, _ := s.Store.Racks()
@@ -306,7 +306,7 @@ func (s *Server) handleRenameRack(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeErr(w, 404, "rack tidak ditemukan")
+	writeErr(w, 404, "rack not found")
 }
 
 func (s *Server) handleUngroupRack(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +325,7 @@ func (s *Server) handleUngroupRack(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeErr(w, 404, "rack tidak ditemukan")
+	writeErr(w, 404, "rack not found")
 }
 
 // ---------- Shapes ----------
@@ -333,7 +333,7 @@ func (s *Server) handleUngroupRack(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleUpsertShape(w http.ResponseWriter, r *http.Request) {
 	var sh store.Shape
 	if err := decode(r, &sh); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	if sh.ID == "" {
@@ -369,11 +369,11 @@ type exportReq struct {
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	var req exportReq
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "body tidak valid")
+		writeErr(w, 400, "invalid body")
 		return
 	}
 	if !s.tryHoldExport() {
-		writeErr(w, 409, "export lain sedang berjalan")
+		writeErr(w, 409, "another export is already running")
 		return
 	}
 	s.setExportActive(true)
@@ -405,7 +405,7 @@ func (s *Server) runExport(jobID string, req exportReq) {
 		if store.IsVM(&n) && n.ObservedState == "running" {
 			if err := s.Runner.Freeze(n.UID); err == nil {
 				running = append(running, n.UID)
-				s.Emit("node_frozen", n.UID, n.Name+" dibekukan untuk export")
+				s.Emit("node_frozen", n.UID, n.Name+" frozen for export")
 			}
 		}
 	}
@@ -456,7 +456,7 @@ func (s *Server) runExport(jobID string, req exportReq) {
 	}
 	_ = s.Store.SaveJob(job)
 	s.Emit("export_done", "", "arsip tersimpan di host: "+job.Message)
-	// Jeda 10 detik lalu unpause otomatis.
+	// Wait 10 seconds, then unpause automatically.
 	time.Sleep(10 * time.Second)
 	s.unfreezeAll()
 }
@@ -484,7 +484,7 @@ func (s *Server) handleDownloadArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := os.Stat(p); err != nil {
-		writeErr(w, 404, "arsip tidak ditemukan")
+		writeErr(w, 404, "archive not found")
 		return
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(p)))
@@ -501,12 +501,12 @@ func (s *Server) handleDeleteArchive(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	if s.exportBusy() {
-		writeErr(w, 409, "export sedang berjalan")
+		writeErr(w, 409, "export in progress")
 		return
 	}
 	mr, err := r.MultipartReader()
 	if err != nil {
-		writeErr(w, 400, "wajib multipart/form-data")
+		writeErr(w, 400, "multipart/form-data required")
 		return
 	}
 	var archiveReader io.Reader
@@ -543,7 +543,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if archiveReader == nil {
-		writeErr(w, 400, "field file wajib ada")
+		writeErr(w, 400, "the file field is required")
 		return
 	}
 	staging := filepath.Join(s.DataDir, "imports", time.Now().UTC().Format("20060102-150405"))
@@ -554,7 +554,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 	}
 	doc, err := validator.ValidateWorkspaceJSON(res.WorkspaceJSON)
 	if err != nil {
-		writeErr(w, 422, "validasi gagal: "+err.Error())
+		writeErr(w, 422, "validation failed: "+err.Error())
 		return
 	}
 	if err := validator.CheckSubnetConflicts([]string{"10.16.20.0/24"}); err != nil {
@@ -571,7 +571,7 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			if len(want) > 0 {
 				got, err := validator.Sha256File(volPath)
 				if err != nil || got != want[0] {
-					writeErr(w, 422, fmt.Sprintf("checksum volume node %s tidak cocok", uid))
+					writeErr(w, 422, fmt.Sprintf("volume checksum mismatch for node %s", uid))
 					return
 				}
 			}
@@ -590,10 +590,136 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 			_ = os.WriteFile(dest, data, 0o600)
 		}
 	}
-	s.Emit("import_done", "", "workspace diimpor dari arsip; menjalankan ulang sesuai desired_state")
+	s.Emit("import_done", "", "workspace imported from archive; re-running following desired_state")
 	// Re-run desired-on nodes sequentially (reconciler semantics, max 2 attempts).
 	go s.Reconcile(context.Background())
 	writeJSON(w, 200, map[string]any{"ok": true, "staging": staging, "nodes": len(res.Volumes)})
 }
 
 var _ = json.Marshal
+
+// ---------- Base images & storage (Config panel) ----------
+
+var baseImageExts = map[string]bool{".qcow2": true, ".img": true, ".vmdk": true, ".iso": true, ".raw": true}
+
+func (s *Server) handleListBaseImages(w http.ResponseWriter, r *http.Request) {
+	ents, err := os.ReadDir(s.BaseDir)
+	out := []map[string]any{}
+	if err == nil {
+		for _, e := range ents {
+			if e.IsDir() || !baseImageExts[strings.ToLower(filepath.Ext(e.Name()))] {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			out = append(out, map[string]any{"name": e.Name(), "size": fi.Size(), "modified_at": fi.ModTime().UTC().Format(time.RFC3339)})
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) handleUploadBaseImage(w http.ResponseWriter, r *http.Request) {
+	if s.exportBusy() {
+		writeErr(w, 409, "export in progress, please wait")
+		return
+	}
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeErr(w, 400, "multipart/form-data required")
+		return
+	}
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		if part.FormName() != "file" {
+			_, _ = io.Copy(io.Discard, part)
+			continue
+		}
+		name := filepath.Base(part.FileName())
+		if name == "." || name == "/" || !baseImageExts[strings.ToLower(filepath.Ext(name))] {
+			writeErr(w, 400, "unsupported image type (use .qcow2, .img, .vmdk, .iso or .raw)")
+			return
+		}
+		if err := os.MkdirAll(s.BaseDir, 0o755); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		dst := filepath.Join(s.BaseDir, name)
+		f, err := os.Create(dst)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		if _, err := io.Copy(f, part); err != nil {
+			f.Close()
+			writeErr(w, 500, err.Error())
+			return
+		}
+		f.Close()
+		s.Emit("base_image_uploaded", "", "base image uploaded: "+name)
+		writeJSON(w, 201, map[string]any{"name": name})
+		return
+	}
+	writeErr(w, 400, "file field is required")
+}
+
+func (s *Server) handleDeleteBaseImage(w http.ResponseWriter, r *http.Request) {
+	name := filepath.Base(r.PathValue("name"))
+	nodes, _ := s.Store.Nodes()
+	for _, n := range nodes {
+		if n.Image == name {
+			writeErr(w, 409, "image is in use by node "+n.Name)
+			return
+		}
+	}
+	p := filepath.Join(s.BaseDir, name)
+	if err := os.Remove(p); err != nil {
+		writeErr(w, 404, "image not found")
+		return
+	}
+	s.Emit("base_image_deleted", "", "base image deleted: "+name)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func dirSize(root string) (bytes int64, files int) {
+	_ = filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			bytes += info.Size()
+			files++
+		}
+		return nil
+	})
+	return bytes, files
+}
+
+func (s *Server) handleStorage(w http.ResponseWriter, r *http.Request) {
+	type folder struct {
+		Name  string `json:"name"`
+		Path  string `json:"path"`
+		Bytes int64  `json:"bytes"`
+		Files int    `json:"files"`
+	}
+	folders := []folder{}
+	add := func(name, p string) {
+		b, f := dirSize(p)
+		folders = append(folders, folder{Name: name, Path: p, Bytes: b, Files: f})
+	}
+	var dbBytes int64
+	if fi, err := os.Stat(filepath.Join(s.DataDir, "caelia.db")); err == nil {
+		dbBytes = fi.Size()
+	}
+	add("Node overlays & disks", filepath.Join(s.DataDir, "nodes"))
+	add("Exports (backups)", filepath.Join(s.DataDir, "exports"))
+	add("Runtime sockets & pids", filepath.Join(s.DataDir, "run"))
+	add("Imports staging", filepath.Join(s.DataDir, "imports"))
+	add("Base images", s.BaseDir)
+	writeJSON(w, 200, map[string]any{"database_bytes": dbBytes, "folders": folders})
+}

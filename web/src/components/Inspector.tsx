@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { Button, Chip, Input, Label, TextField } from "@heroui/react";
+import { motion } from "framer-motion";
+import { Button, Chip } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
 import CirclePause from "@gravity-ui/icons/CirclePause";
 import TrashBin from "@gravity-ui/icons/TrashBin";
 import Copy from "@gravity-ui/icons/Copy";
 import Xmark from "@gravity-ui/icons/Xmark";
+import TerminalIcon from "@gravity-ui/icons/Terminal";
 import { api } from "../api";
-import { useStore, nodeByUid, linkById } from "../store";
+import { useStore, nodeByUid, linkById, type MetricPoint } from "../store";
 import { stateColor } from "./NodeCard";
 import type { Link } from "../types";
 
@@ -16,6 +18,44 @@ function fmtBytes(n?: number): string {
   let v = n, i = 0;
   while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
   return `${v.toFixed(1)} ${u[i]}`;
+}
+function fmtRate(n: number): string { return `${fmtBytes(n)}/s`; }
+
+function Sparkline({ values, color, height = 38 }: { values: number[]; color: string; height?: number }) {
+  if (values.length < 2) {
+    return <div className="flex items-center text-[11px] text-neutral-400" style={{ height }}>No samples yet</div>;
+  }
+  const max = Math.max(...values, 1);
+  const w = 100, h = 32;
+  const pts = values.map((v, i) => [((i / (values.length - 1)) * w).toFixed(2), (h - 2 - (v / max) * (h - 5)).toFixed(2)] as const);
+  const line = pts.map((p) => p.join(",")).join(" ");
+  const area = `0,${h} ${line} ${w},${h}`;
+  const last = pts[pts.length - 1];
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" className="w-full" style={{ height }} aria-hidden>
+      <polygon points={area} fill={color} opacity="0.12" />
+      <polyline points={line} fill="none" stroke={color} strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
+      <circle cx={last[0]} cy={last[1]} r="1.6" fill={color} vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+function MetricChart({ title, unit, points, pick, color, lastText }: {
+  title: string; unit: string; points: MetricPoint[]; pick: (p: MetricPoint) => number; color: string; lastText: string;
+}) {
+  return (
+    <div className="rounded-xl bg-neutral-50 p-2.5 dark:bg-neutral-800/60">
+      <div className="mb-1 flex items-baseline justify-between">
+        <span className="text-[11px] font-medium text-neutral-500">{title}</span>
+        <span className="text-[12px] font-semibold">{lastText} <span className="font-normal text-neutral-400">{unit}</span></span>
+      </div>
+      <Sparkline values={points.map(pick)} color={color} />
+    </div>
+  );
+}
+
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  return <h3 className="mb-2 mt-5 text-[11px] font-semibold uppercase tracking-wide text-neutral-400">{children}</h3>;
 }
 
 export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
@@ -30,45 +70,33 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const selectLink = useStore((s) => s.selectLink);
   const toast = useStore((s) => s.toast);
   const telemetry = useStore((s) => s.telemetry);
-  const [tab, setTab] = useState<"overview" | "cabling">("overview");
+  const history = useStore((s) => s.history);
   const [name, setName] = useState("");
   const [customOpts, setCustomOpts] = useState<string | null>(null);
+  const [imageName, setImageName] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   if (!open) return null;
   const link = selectedLinkId ? linkById(ws, selectedLinkId) : undefined;
   const node = selectedUid ? nodeByUid(ws, selectedUid) : undefined;
-
   const close = () => { selectNode(null); selectLink(null); };
 
-  if (link && !node) {
-    return <LinkInspector link={link} onClose={close} onChanged={onChanged} />;
-  }
-  if (!node) {
-    return (
-      <aside className="fixed right-3 top-16 z-30 w-[360px] max-w-[92vw] rounded-2xl bg-white p-4 shadow-xl">
-        <p className="text-sm text-neutral-500">Tidak ada node terpilih. Klik node untuk membuka detailnya.</p>
-        <Button className="mt-3" variant="secondary" size="sm" onPress={close}>Tutup</Button>
-      </aside>
-    );
-  }
+  if (link && !node) return <LinkInspector link={link} onClose={close} onChanged={onChanged} />;
+  if (!node) return null;
 
   const isVM = node.type !== "passive" && !(node.type === "switch" && node.subtype === "unmanaged");
-  const on = node.observed_state === "running";
+  const on = node.observed_state === "running" || (node.type === "passive" && node.power !== "off");
   const tel = telemetry[node.uid];
+  const points = history[node.uid] ?? [];
+  const last = points[points.length - 1];
   const linkedPort = (pid: string) =>
-    ws?.links.find(
-      (l) =>
-        (l.source.node_id === node.uid && l.source.port_id === pid) ||
-        (l.target.node_id === node.uid && l.target.port_id === pid),
-    );
+    ws?.links.find((l) => (l.source.node_id === node.uid && l.source.port_id === pid) || (l.target.node_id === node.uid && l.target.port_id === pid));
   const peerOf = (pid: string) => {
     const l = linkedPort(pid);
     if (!l) return null;
     const other = l.source.node_id === node.uid ? l.target : l.source;
     const otherNode = ws?.nodes.find((n) => n.uid === other.node_id);
-    const otherPort = otherNode?.ports.find((p) => p.port_id === other.port_id);
-    return { link: l, node: otherNode, port: otherPort };
+    return { link: l, node: otherNode, port: otherNode?.ports.find((p) => p.port_id === other.port_id) };
   };
 
   const act = async (fn: () => Promise<unknown>, okMsg?: string) => {
@@ -89,210 +117,180 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
         target: { node_id: node.uid, port_id: portId },
         media: { profile: "cat6-1g", rate_mbps: 1000, tx_dbm: 0, rx_dbm: 0, loss_db: 0, rx_sensitivity_dbm: -24, flapping: false },
       });
-      toast("Kabel terhubung", "success");
+      toast("Cable connected", "success");
       setPending(null);
       await onChanged();
-    } catch (e: any) {
-      toast(e.message, "error");
-    }
+    } catch (e: any) { toast(e.message, "error"); }
   };
 
   return (
-    <aside className="fixed right-3 top-16 z-30 flex max-h-[calc(100vh-6rem)] w-[380px] max-w-[94vw] flex-col rounded-2xl bg-white shadow-xl" aria-label={`Detail ${node.name}`}>
-      <div className="flex items-start gap-2 border-b border-neutral-100 px-4 pb-3 pt-4">
-        <div className="min-w-0 flex-1">
-          <input
-            aria-label="Nama node"
-            className="w-full bg-transparent text-[15px] font-semibold outline-none"
-            value={name || node.name}
-            onChange={(e) => setName(e.target.value)}
-            onBlur={() => {
-              if (name && name !== node.name) void act(() => api.patchNode(node.uid, { name }), "Nama diperbarui");
-              setName("");
-            }}
-          />
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500">
-            <span>{node.profile}</span>
-            <span aria-hidden>·</span>
-            <span className="mono">{node.uid.slice(0, 13)}…</span>
-            <button
-              type="button"
-              aria-label="Salin UID"
-              className="cursor-pointer rounded p-0.5 hover:bg-neutral-100"
-              onClick={async () => { await navigator.clipboard.writeText(node.uid); toast("UID disalin", "success"); }}
-            >
-              <Copy className="size-3.5" />
+    <motion.aside
+      initial={{ x: 48, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      transition={{ duration: 0.22, ease: "easeOut" }}
+      className="fixed right-3 top-16 z-30 flex max-h-[calc(100vh-6.5rem)] w-[384px] max-w-[94vw] flex-col rounded-2xl border border-neutral-200/70 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      aria-label={`Details for ${node.name}`}
+    >
+      <div className="scroll-thin overflow-y-auto">
+        <div className="px-4 pb-3 pt-4">
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <input
+                aria-label="Node name"
+                className="w-full bg-transparent text-[16px] font-semibold tracking-tight outline-none"
+                value={name || node.name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => {
+                  if (name && name !== node.name) void act(() => api.patchNode(node.uid, { name }), "Name updated");
+                  setName("");
+                }}
+              />
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500">
+                <span>{node.profile}</span>
+                <span aria-hidden>·</span>
+                <span className="mono">{node.uid.slice(0, 13)}…</span>
+                <button type="button" aria-label="Copy UID" className="cursor-pointer rounded p-0.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                  onClick={async () => { await navigator.clipboard.writeText(node.uid); toast("UID copied", "success"); }}>
+                  <Copy className="size-3.5" />
+                </button>
+                {node.locked ? <Chip size="sm" variant="soft">hw locked</Chip> : null}
+                {node.type === "custom" ? <Chip size="sm" variant="soft" color="warning">custom / non-hw</Chip> : null}
+              </div>
+            </div>
+            <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium" style={{ color: stateColor(node.observed_state) }}>
+              ● {node.observed_state}
+            </span>
+            <button type="button" aria-label="Close details" className="cursor-pointer rounded-md p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={close}>
+              <Xmark className="size-4" />
             </button>
-            {node.locked ? <Chip size="sm" variant="soft">hw locked</Chip> : null}
-            {node.type === "custom" ? <Chip size="sm" variant="soft" color="warning">custom / non-hw</Chip> : null}
           </div>
-        </div>
-        <button type="button" aria-label="Tutup inspector" className="cursor-pointer rounded-md p-1 hover:bg-neutral-100" onClick={close}>
-          <Xmark className="size-4" />
-        </button>
-      </div>
 
-      <div className="px-4 pt-3">
-        {isVM ? (
-          <Button className="w-full" onPress={() => setConsoleUid(node.uid)}>
-            Open Console Node
-          </Button>
-        ) : null}
-        <div className="mt-2 flex gap-2">
-          {node.type === "passive" ? (
-            <Button size="sm" variant="secondary" className="flex-1" onPress={() => void act(() => api.patchNode(node.uid, { power: node.power === "off" ? "on" : "off" }))}>
-              {node.power === "off" ? "Power On" : "Power Off"}
+          {isVM ? (
+            <Button className="mt-3 w-full rounded-full bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" onPress={() => setConsoleUid(node.uid)}>
+              <TerminalIcon className="size-4" /> Open Console Machine
             </Button>
-          ) : (
-            <>
-              <Button size="sm" className="flex-1" isDisabled={on} onPress={() => void act(() => api.power(node.uid, "start"), `${node.name} dinyalakan`)}>
-                <CirclePlay className="size-4" /> Start
-              </Button>
-              <Button size="sm" variant="secondary" className="flex-1" isDisabled={!on} onPress={() => void act(() => api.power(node.uid, "shutdown"), `${node.name} dimatikan`)}>
-                <CirclePause className="size-4" /> Shutdown
-              </Button>
-              <Button size="sm" variant="tertiary" isDisabled={!on} onPress={() => void act(() => api.power(node.uid, "force_off"), `${node.name} dipaksa mati`)}>Force Off</Button>
-            </>
-          )}
-        </div>
-        <div className="mt-3 flex gap-1" role="tablist" aria-label="Tab inspector">
-          {(["overview", "cabling"] as const).map((t) => (
-            <button
-              key={t}
-              role="tab"
-              aria-selected={tab === t}
-              type="button"
-              className={`cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ${tab === t ? "bg-neutral-900 text-white" : "bg-neutral-100 text-neutral-600 hover:bg-neutral-200"}`}
-              onClick={() => setTab(t)}
-            >
-              {t === "overview" ? "Overview" : "Cabling"}
-            </button>
-          ))}
-        </div>
-      </div>
+          ) : null}
 
-      <div className="scroll-thin overflow-y-auto px-4 py-3">
-        {tab === "overview" ? (
-          <div className="space-y-3 text-[13px]">
-            <KV k="Status" v={`${node.observed_state} (desired ${node.desired_power})`} />
-            <KV k="Tipe" v={`${node.type}${node.subtype ? " / " + node.subtype : ""}`} />
-            <KV k="Firmware / Machine" v={`${node.firmware} · ${node.machine}`} />
-            {isVM ? <KV k="CPU / RAM" v={`${node.cpu} vCPU · ${node.ram_mb} MB${node.locked ? " (template)" : ""}`} /> : null}
-            {node.image ? <KV k="Base image" v={node.image} /> : null}
-            {tel && on ? (
-              <>
-                <KV k="RAM host" v={`${tel.ram_mb} MB`} />
-                <KV k="RX / TX tap" v={`${fmtBytes(tel.rx_bytes)} / ${fmtBytes(tel.tx_bytes)}`} />
-                <KV k="Guest agent" v={tel.guest_agent ? "terdeteksi" : "tidak ada (telemetri host)"} />
-                <KV k="Uptime" v={`${tel.uptime_sec} dtk`} />
-              </>
-            ) : null}
+          <div className="mt-2 flex gap-2">
             {node.type === "passive" ? (
-              <div>
-                <label className="mb-1 block text-[12px] text-neutral-500" htmlFor="media-profile">Profil media</label>
-                <select
-                  id="media-profile"
-                  className="w-full cursor-pointer rounded-lg border border-neutral-200 px-2 py-1.5"
-                  value={node.media_profile ?? "cat6-1g"}
-                  onChange={(e) => void act(() => api.patchNode(node.uid, { media_profile: e.target.value }), "Media diperbarui")}
-                >
-                  <option value="cat5-100m">Cat5 · 100M</option>
-                  <option value="cat5e-1g">Cat5e · 1G</option>
-                  <option value="cat6-1g">Cat6 · 1G</option>
-                  <option value="cat6a-10g">Cat6A · 10G</option>
-                  <option value="sfp-1g">SFP-1G (fiber)</option>
-                  <option value="sfp+-10g-lr">SFP+-10G LR (fiber)</option>
-                  <option value="dsl-asym">DSL asimetris</option>
-                  <option value="cable-asym">Cable asimetris</option>
-                </select>
-              </div>
-            ) : null}
-            {isVM ? (
-              <div>
-                <label className="mb-1 block text-[12px] text-neutral-500" htmlFor="qemu-opts">
-                  Custom QEMU options {node.type === "custom" ? "(bebas, termasuk ethernet manual)" : "(area ethernet dikelola Caelia)"}
-                </label>
-                <textarea
-                  id="qemu-opts"
-                  className="mono w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[12px]"
-                  rows={3}
-                  placeholder={node.type === "custom" ? "-netdev user,id=n0 -device virtio-net-pci,netdev=n0" : "-cpu host -device virtio-serial-pci,id=ser0"}
-                  value={customOpts ?? node.custom_qemu_opts ?? ""}
-                  onChange={(e) => setCustomOpts(e.target.value)}
-                />
-                <Button size="sm" variant="secondary" className="mt-1.5" onPress={() => void act(() => api.patchNode(node.uid, { custom_qemu_opts: customOpts ?? "" }), "Opsi QEMU disimpan")}>
-                  Simpan opsi
+              <Button size="sm" variant="secondary" className="flex-1 rounded-full" onPress={() => void act(() => api.patchNode(node.uid, { power: node.power === "off" ? "on" : "off" }))}>
+                {node.power === "off" ? "Power on" : "Power off"}
+              </Button>
+            ) : (
+              <>
+                <Button size="sm" className="flex-1 rounded-full" isDisabled={on} onPress={() => void act(() => api.power(node.uid, "start"), `${node.name} started`)}>
+                  <CirclePlay className="size-4" /> Start
                 </Button>
-              </div>
-            ) : null}
-            <div className="flex flex-wrap gap-2 border-t border-neutral-100 pt-3">
-              <Button size="sm" variant="secondary" onPress={() => void act(async () => { await api.duplicateNode(node.uid); }, "Node diduplikasi")}>Duplicate</Button>
-              {isVM ? <Button size="sm" variant="secondary" isDisabled={on} onPress={() => void act(() => api.resetDisk(node.uid), "Disk direset ke base image")}>Reset Disk to Base</Button> : null}
-              {node.type === "compute" && (node.subtype === "pc" || node.subtype === "server") ? (
-                <Button size="sm" variant="secondary" isDisabled={on} onPress={() => void act(() => api.addPort(node.uid, "pcie_nic"), "NIC PCIe ditambah")}>Add PCIe NIC</Button>
-              ) : null}
-              {node.type === "custom" ? (
-                <Button size="sm" variant="secondary" isDisabled={on} onPress={() => void act(() => api.addPort(node.uid, "custom"), "Port ditambah")}>Add Port</Button>
-              ) : null}
-            </div>
-            <div className="border-t border-neutral-100 pt-3">
-              {confirmDelete ? (
-                <div className="rounded-lg bg-red-50 p-3">
-                  <p className="text-[13px] text-red-800">Hapus node ini saja? Node kembar tidak ikut terhapus. Tindakan ini juga menghapus overlay disknya.</p>
-                  <div className="mt-2 flex gap-2">
-                    <Button size="sm" variant="danger" onPress={() => void act(async () => { await api.deleteNode(node.uid); close(); }, "Node dihapus")}>Ya, hapus</Button>
-                    <Button size="sm" variant="secondary" onPress={() => setConfirmDelete(false)}>Batal</Button>
-                  </div>
-                </div>
-              ) : (
-                <Button size="sm" variant="tertiary" className="text-red-600" isDisabled={on} onPress={() => setConfirmDelete(true)}>
-                  <TrashBin className="size-4" /> Delete node
+                <Button size="sm" variant="secondary" className="flex-1 rounded-full" isDisabled={!on} onPress={() => void act(() => api.power(node.uid, "shutdown"), `${node.name} shut down`)}>
+                  <CirclePause className="size-4" /> Shutdown
                 </Button>
-              )}
-              {on ? <p className="mt-1 text-[12px] text-neutral-400">Matikan node dulu untuk menghapusnya.</p> : null}
-            </div>
+                <Button size="sm" variant="tertiary" className="rounded-full" isDisabled={!on} onPress={() => void act(() => api.power(node.uid, "force_off"), `${node.name} forced off`)}>Force off</Button>
+              </>
+            )}
           </div>
-        ) : (
+
+          {isVM ? (
+            <>
+              <SectionTitle>Metrics (last 5 minutes)</SectionTitle>
+              <div className="space-y-2">
+                <MetricChart title="CPU" unit="%" points={points} pick={(p) => p.cpu} color="#2563eb" lastText={last ? last.cpu.toFixed(1) : "-"} />
+                <MetricChart title="Memory" unit="MB" points={points} pick={(p) => p.ram} color="#7c3aed" lastText={last ? String(Math.round(last.ram)) : "-"} />
+                <MetricChart title="Network RX + TX" unit="/s" points={points} pick={(p) => p.rxRate + p.txRate} color="#1a7f37" lastText={last ? fmtRate(last.rxRate + last.txRate) : "-"} />
+                {tel ? (
+                  <p className="text-[11px] text-neutral-400">
+                    RX total {fmtBytes(tel.rx_bytes)} · TX total {fmtBytes(tel.tx_bytes)} · guest agent {tel.guest_agent ? "detected" : "not available (host metrics)"}
+                    {tel.uptime_sec ? ` · uptime ${tel.uptime_sec}s` : ""}
+                  </p>
+                ) : null}
+              </div>
+            </>
+          ) : null}
+
+          <SectionTitle>Hardware</SectionTitle>
+          <div className="space-y-1 text-[13px]">
+            <KV k="Type" v={`${node.type}${node.subtype ? " / " + node.subtype : ""}`} />
+            <KV k="Profile" v={node.profile} />
+            <KV k="Firmware / machine" v={`${node.firmware} · ${node.machine}`} />
+            {isVM ? <KV k="CPU / RAM" v={`${node.cpu} vCPU · ${node.ram_mb} MB${node.locked ? " (from template)" : ""}`} /> : <KV k="Resources" v="Passive device, 0 MB RAM" />}
+            <KV k="Desired state" v={node.desired_power} />
+            <KV k="Auto-restart attempts" v={String(node.restart_attempts)} />
+            {node.pid ? <KV k="QEMU PID" v={String(node.pid)} /> : null}
+          </div>
+
+          <SectionTitle>Base image</SectionTitle>
+          <div className="flex gap-2">
+            <input
+              aria-label="Base image filename"
+              className="mono min-w-0 flex-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-[12px] dark:border-neutral-700 dark:bg-neutral-800"
+              value={imageName ?? node.image ?? ""}
+              placeholder="e.g. alpine-virt.qcow2"
+              onChange={(e) => setImageName(e.target.value)}
+            />
+            <Button size="sm" variant="secondary" onPress={() => void act(async () => { await api.patchNode(node.uid, { image: imageName ?? "" }); setImageName(null); }, "Base image updated")}>
+              Save
+            </Button>
+          </div>
+          <p className="mt-1 text-[11px] text-neutral-400">Upload new images in Config &gt; Base images, then set the filename here.</p>
+
+          {node.type === "passive" ? (
+            <>
+              <SectionTitle>Media</SectionTitle>
+              <select
+                aria-label="Media profile"
+                className="w-full cursor-pointer rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800"
+                value={node.media_profile ?? "cat6-1g"}
+                onChange={(e) => void act(() => api.patchNode(node.uid, { media_profile: e.target.value }), "Media updated")}
+              >
+                <option value="cat5-100m">Cat5 · 100M</option>
+                <option value="cat5e-1g">Cat5e · 1G</option>
+                <option value="cat6-1g">Cat6 · 1G</option>
+                <option value="cat6a-10g">Cat6A · 10G</option>
+                <option value="sfp-1g">SFP-1G (fiber)</option>
+                <option value="sfp+-10g-lr">SFP+-10G LR (fiber)</option>
+                <option value="dsl-asym">DSL asymmetric</option>
+                <option value="cable-asym">Cable asymmetric</option>
+              </select>
+            </>
+          ) : null}
+
+          <SectionTitle>Ports &amp; cabling</SectionTitle>
+          {pending && pending.fromUid !== node.uid ? (
+            <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+              Pick a port on this node to finish connecting the cable.
+            </p>
+          ) : null}
           <div className="space-y-2">
-            {pending && pending.fromUid !== node.uid ? (
-              <p className="rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
-                Pilih port di node ini untuk menyelesaikan kabel dari node sebelumnya.
-              </p>
-            ) : null}
             {node.ports.length === 0 ? (
-              <p className="text-[13px] text-neutral-500">Node ini belum punya port. Untuk Custom Node, atur ethernet lewat custom QEMU options atau Add Port.</p>
+              <p className="text-[13px] text-neutral-500">This node has no ports yet. For custom nodes, define ethernet in the custom QEMU options below or add a port.</p>
             ) : null}
             {node.ports.map((p) => {
               const peer = peerOf(p.port_id);
               return (
-                <div key={p.port_id} className="rounded-xl bg-neutral-50 p-3">
+                <div key={p.port_id} className="rounded-xl bg-neutral-50 p-3 dark:bg-neutral-800/60">
                   <div className="flex items-center justify-between">
                     <span className="text-[13px] font-semibold">{p.ui_label}</span>
                     <Chip size="sm" variant="soft">{p.kind}</Chip>
                   </div>
-                  <dl className="mt-1.5 space-y-0.5 text-[12px] text-neutral-600">
-                    <div className="flex justify-between"><dt>Guest</dt><dd className="mono">{p.guest_iface} (as virtual)</dd></div>
+                  <dl className="mt-1.5 space-y-0.5 text-[12px] text-neutral-600 dark:text-neutral-300">
+                    <div className="flex justify-between"><dt>Guest interface</dt><dd className="mono">{p.guest_iface} (as virtual)</dd></div>
                     {p.mac ? <div className="flex justify-between"><dt>MAC</dt><dd className="mono">{p.mac}</dd></div> : null}
+                    <div className="flex justify-between"><dt>IP</dt><dd className="text-neutral-400">guest-managed</dd></div>
                     <div className="flex justify-between"><dt>PCI</dt><dd className="mono">{p.pci_addr}</dd></div>
                     {p.host_if ? <div className="flex justify-between"><dt>host_if</dt><dd className="mono">{p.host_if}</dd></div> : null}
-                    {p.kind === "combo" ? <div className="flex justify-between"><dt>Sisi aktif</dt><dd>{p.active_socket ?? "belum dipilih"}</dd></div> : null}
+                    {p.kind === "combo" ? <div className="flex justify-between"><dt>Active side</dt><dd>{p.active_socket ?? "not selected"}</dd></div> : null}
                   </dl>
                   <div className="mt-2">
                     {peer ? (
-                      <span className="text-[12px] text-neutral-600">
-                        Terhubung ke <b>{peer.node?.name}</b> ({peer.port?.ui_label}) · {peer.link.state}
+                      <span className="text-[12px] text-neutral-600 dark:text-neutral-300">
+                        Connected to <b>{peer.node?.name}</b> ({peer.port?.ui_label}) · {peer.link.state}
                       </span>
                     ) : pending && pending.fromUid !== node.uid ? (
-                      <Button size="sm" onPress={() => void connectHere(p.port_id)}>Connect here</Button>
+                      <Button size="sm" className="rounded-full" onPress={() => void connectHere(p.port_id)}>Connect here</Button>
                     ) : (
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onPress={() => {
-                          setPending({ fromUid: node.uid, fromPort: p.port_id });
-                          toast(`Pilih node tujuan untuk ${p.ui_label}, lalu klik Connect here pada port tujuannya.`);
-                        }}
-                      >
+                      <Button size="sm" variant="secondary" className="rounded-full" onPress={() => {
+                        setPending({ fromUid: node.uid, fromPort: p.port_id });
+                        toast(`Now pick the target node for ${p.ui_label}, then choose Connect here on its port. Dragging a cable between ports also works.`);
+                      }}>
                         New cable network {p.ui_label}
                       </Button>
                     )}
@@ -301,15 +299,64 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
               );
             })}
           </div>
-        )}
+
+          {isVM ? (
+            <>
+              <SectionTitle>Settings</SectionTitle>
+              <label className="mb-1 block text-[12px] text-neutral-500" htmlFor="qemu-opts">
+                Custom QEMU options {node.type === "custom" ? "(free, including manual ethernet)" : "(ethernet area is managed by Caelia)"}
+              </label>
+              <textarea
+                id="qemu-opts"
+                className="mono w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[12px] dark:border-neutral-700 dark:bg-neutral-800"
+                rows={3}
+                placeholder={node.type === "custom" ? "-netdev user,id=n0 -device virtio-net-pci,netdev=n0" : "-cpu host"}
+                value={customOpts ?? node.custom_qemu_opts ?? ""}
+                onChange={(e) => setCustomOpts(e.target.value)}
+              />
+              <Button size="sm" variant="secondary" className="mt-1.5 rounded-full" onPress={() => void act(() => api.patchNode(node.uid, { custom_qemu_opts: customOpts ?? "" }), "QEMU options saved")}>
+                Save options
+              </Button>
+            </>
+          ) : null}
+
+          <SectionTitle>Actions</SectionTitle>
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" className="rounded-full" onPress={() => void act(async () => { await api.duplicateNode(node.uid); }, "Node duplicated")}>Duplicate</Button>
+            {isVM ? <Button size="sm" variant="secondary" className="rounded-full" isDisabled={on} onPress={() => void act(() => api.resetDisk(node.uid), "Disk reset to base image")}>Reset disk to base</Button> : null}
+            {node.type === "compute" && (node.subtype === "pc" || node.subtype === "server") ? (
+              <Button size="sm" variant="secondary" className="rounded-full" isDisabled={on} onPress={() => void act(() => api.addPort(node.uid, "pcie_nic"), "PCIe NIC added")}>Add PCIe NIC</Button>
+            ) : null}
+            {node.type === "custom" ? (
+              <Button size="sm" variant="secondary" className="rounded-full" isDisabled={on} onPress={() => void act(() => api.addPort(node.uid, "custom"), "Port added")}>Add port</Button>
+            ) : null}
+          </div>
+
+          <div className="mb-4 mt-5 border-t border-neutral-100 pt-3 dark:border-neutral-800">
+            {confirmDelete ? (
+              <div className="rounded-xl bg-red-50 p-3 dark:bg-red-950/40">
+                <p className="text-[13px] text-red-800 dark:text-red-200">Delete only this node? Twin nodes are not affected. Its disk overlay will also be removed.</p>
+                <div className="mt-2 flex gap-2">
+                  <Button size="sm" variant="danger" className="rounded-full" onPress={() => void act(async () => { await api.deleteNode(node.uid); close(); }, "Node deleted")}>Yes, delete</Button>
+                  <Button size="sm" variant="secondary" className="rounded-full" onPress={() => setConfirmDelete(false)}>Cancel</Button>
+                </div>
+              </div>
+            ) : (
+              <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={on} onPress={() => setConfirmDelete(true)}>
+                <TrashBin className="size-4" /> Delete node
+              </Button>
+            )}
+            {on ? <p className="mt-1 text-[12px] text-neutral-400">Shut the node down first to delete it.</p> : null}
+          </div>
+        </div>
       </div>
-    </aside>
+    </motion.aside>
   );
 }
 
 function KV({ k, v }: { k: string; v: string }) {
   return (
-    <div className="flex items-center justify-between rounded-lg bg-neutral-50 px-3 py-1.5">
+    <div className="flex items-center justify-between rounded-lg bg-neutral-50 px-3 py-1.5 dark:bg-neutral-800/60">
       <span className="text-neutral-500">{k}</span>
       <span className="font-medium">{v}</span>
     </div>
@@ -324,84 +371,87 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
   const srcPort = src?.ports.find((p) => p.port_id === link.source.port_id);
   const dstPort = dst?.ports.find((p) => p.port_id === link.target.port_id);
   const [media, setMedia] = useState<Link["media"]>(link.media);
-  const margin = (media.rx_dbm || media.tx_dbm - media.loss_db || 0) - (media.rx_sensitivity_dbm || -24);
+  const rx = media.rx_dbm || (media.tx_dbm ? media.tx_dbm - media.loss_db : 0);
+  const margin = rx - (media.rx_sensitivity_dbm || -24);
 
   const save = async () => {
     try {
       await api.patchLink(link.id, { media });
-      toast("Media link diperbarui", "success");
+      toast("Link media updated", "success");
       await onChanged();
-    } catch (e: any) {
-      toast(e.message, "error");
-    }
+    } catch (e: any) { toast(e.message, "error"); }
   };
 
   return (
-    <aside className="fixed right-3 top-16 z-30 flex max-h-[calc(100vh-6rem)] w-[380px] max-w-[94vw] flex-col rounded-2xl bg-white shadow-xl" aria-label="Detail kabel">
-      <div className="flex items-start gap-2 border-b border-neutral-100 px-4 pb-3 pt-4">
-        <div className="min-w-0 flex-1">
-          <p className="text-[15px] font-semibold">
-            {src?.name} <span className="text-neutral-400">({srcPort?.ui_label})</span> ↔ {dst?.name} <span className="text-neutral-400">({dstPort?.ui_label})</span>
-          </p>
-          <p className="mt-0.5 text-[11px]" style={{ color: stateColor(link.state) }}>● {link.state}</p>
+    <motion.aside
+      initial={{ x: 48, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      transition={{ duration: 0.22, ease: "easeOut" }}
+      className="fixed right-3 top-16 z-30 flex max-h-[calc(100vh-6.5rem)] w-[384px] max-w-[94vw] flex-col rounded-2xl border border-neutral-200/70 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      aria-label="Cable details"
+    >
+      <div className="scroll-thin overflow-y-auto px-4 py-4 text-[13px]">
+        <div className="flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <p className="text-[15px] font-semibold tracking-tight">
+              {src?.name} <span className="font-normal text-neutral-400">({srcPort?.ui_label})</span> ↔ {dst?.name} <span className="font-normal text-neutral-400">({dstPort?.ui_label})</span>
+            </p>
+            <p className="mt-0.5 text-[11px]" style={{ color: stateColor(link.state) }}>● {link.state}</p>
+          </div>
+          <button type="button" aria-label="Close cable details" className="cursor-pointer rounded-md p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={onClose}>
+            <Xmark className="size-4" />
+          </button>
         </div>
-        <button type="button" aria-label="Tutup inspector kabel" className="cursor-pointer rounded-md p-1 hover:bg-neutral-100" onClick={onClose}>
-          <Xmark className="size-4" />
-        </button>
-      </div>
-      <div className="scroll-thin space-y-3 overflow-y-auto px-4 py-3 text-[13px]">
-        <label className="block">
-          <span className="mb-1 block text-[12px] text-neutral-500">Profil media / kabel</span>
-          <select className="w-full cursor-pointer rounded-lg border border-neutral-200 px-2 py-1.5" value={media.profile} onChange={(e) => setMedia({ ...media, profile: e.target.value })}>
-            <option value="cat5-100m">Cat5 · 100M</option>
-            <option value="cat5e-1g">Cat5e · 1G</option>
-            <option value="cat6-1g">Cat6 · 1G</option>
-            <option value="cat6a-10g">Cat6A · 10G</option>
-            <option value="cat7-10g">Cat7 · 10G</option>
-            <option value="sfp-1g">SFP-1G</option>
-            <option value="sfp+-10g-lr">SFP+-10G LR</option>
-            <option value="double-sfp">Double SFP</option>
-          </select>
-        </label>
-        <NumField label="Rate (Mbps)" value={media.rate_mbps} onChange={(v) => setMedia({ ...media, rate_mbps: v })} />
-        <NumField label="Tx (dBm)" step="0.1" value={media.tx_dbm} onChange={(v) => setMedia({ ...media, tx_dbm: v })} />
-        <NumField label="Rx (dBm)" step="0.1" value={media.rx_dbm} onChange={(v) => setMedia({ ...media, rx_dbm: v })} />
-        <NumField label="Loss (dB)" step="0.1" value={media.loss_db} onChange={(v) => setMedia({ ...media, loss_db: v })} />
-        <NumField label="Sensitivitas penerima (dBm)" step="0.1" value={media.rx_sensitivity_dbm} onChange={(v) => setMedia({ ...media, rx_sensitivity_dbm: v })} />
-        <NumField label="Delay (ms, netem)" value={media.delay_ms ?? 0} onChange={(v) => setMedia({ ...media, delay_ms: v })} />
-        <NumField label="Loss paksa (%)" step="0.1" value={media.loss_pct ?? 0} onChange={(v) => setMedia({ ...media, loss_pct: v })} />
-        <p className="rounded-lg bg-neutral-50 px-3 py-2 text-[12px] text-neutral-600">
-          Margin optik: <b style={{ color: margin < 0 ? "#c0392b" : margin < 3 ? "#d97706" : "#1a7f37" }}>{margin.toFixed(1)} dB</b>.
-          {" "}Di bawah 0 dB link menjadi LOS/flapping, di bawah 3 dB muncul packet loss bertahap pada segmen medianya.
-        </p>
-        <label className="flex cursor-pointer items-center justify-between rounded-lg bg-neutral-50 px-3 py-2">
-          <span>Flapping</span>
-          <input type="checkbox" className="size-4 cursor-pointer accent-neutral-900" checked={media.flapping} onChange={(e) => setMedia({ ...media, flapping: e.target.checked })} />
-        </label>
-        <div className="flex gap-2">
-          <Button size="sm" className="flex-1" onPress={() => void save()}>Simpan media</Button>
-          <Button
-            size="sm"
-            variant="tertiary"
-            className="text-red-600"
-            onPress={async () => {
+
+        <div className="mt-4 space-y-3">
+          <label className="block">
+            <span className="mb-1 block text-[12px] text-neutral-500">Media / cable profile</span>
+            <select className="w-full cursor-pointer rounded-lg border border-neutral-200 px-2 py-1.5 dark:border-neutral-700 dark:bg-neutral-800" value={media.profile} onChange={(e) => setMedia({ ...media, profile: e.target.value })}>
+              <option value="cat5-100m">Cat5 · 100M</option>
+              <option value="cat5e-1g">Cat5e · 1G</option>
+              <option value="cat6-1g">Cat6 · 1G</option>
+              <option value="cat6a-10g">Cat6A · 10G</option>
+              <option value="cat7-10g">Cat7 · 10G</option>
+              <option value="sfp-1g">SFP-1G</option>
+              <option value="sfp+-10g-lr">SFP+-10G LR</option>
+              <option value="double-sfp">Double SFP</option>
+            </select>
+          </label>
+          <NumField label="Rate (Mbps)" value={media.rate_mbps} onChange={(v) => setMedia({ ...media, rate_mbps: v })} />
+          <NumField label="Tx (dBm)" step="0.1" value={media.tx_dbm} onChange={(v) => setMedia({ ...media, tx_dbm: v })} />
+          <NumField label="Rx (dBm)" step="0.1" value={media.rx_dbm} onChange={(v) => setMedia({ ...media, rx_dbm: v })} />
+          <NumField label="Loss (dB)" step="0.1" value={media.loss_db} onChange={(v) => setMedia({ ...media, loss_db: v })} />
+          <NumField label="Receiver sensitivity (dBm)" step="0.1" value={media.rx_sensitivity_dbm} onChange={(v) => setMedia({ ...media, rx_sensitivity_dbm: v })} />
+          <NumField label="Delay (ms, netem)" value={media.delay_ms ?? 0} onChange={(v) => setMedia({ ...media, delay_ms: v })} />
+          <NumField label="Forced loss (%)" step="0.1" value={media.loss_pct ?? 0} onChange={(v) => setMedia({ ...media, loss_pct: v })} />
+          <label className="block">
+            <span className="mb-1 block text-[12px] text-neutral-500">SFP vendor</span>
+            <input className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 dark:border-neutral-700 dark:bg-neutral-800" value={media.vendor ?? ""} onChange={(e) => setMedia({ ...media, vendor: e.target.value })} placeholder="Optional" />
+          </label>
+          <p className="rounded-lg bg-neutral-50 px-3 py-2 text-[12px] text-neutral-600 dark:bg-neutral-800/60 dark:text-neutral-300">
+            Optical margin: <b style={{ color: margin < 0 ? "#c0392b" : margin < 3 ? "#d97706" : "#1a7f37" }}>{margin.toFixed(1)} dB</b>.
+            {" "}Below 0 dB the link goes LOS/flapping. Below 3 dB, packet loss grows gradually on this media segment.
+          </p>
+          <label className="flex cursor-pointer items-center justify-between rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-800/60">
+            <span>Flapping</span>
+            <input type="checkbox" className="size-4 cursor-pointer accent-neutral-900" checked={media.flapping} onChange={(e) => setMedia({ ...media, flapping: e.target.checked })} />
+          </label>
+          <div className="flex gap-2 pb-2">
+            <Button size="sm" className="flex-1 rounded-full" onPress={() => void save()}>Save media</Button>
+            <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={async () => {
               try {
                 await api.deleteLink(link.id);
-                toast("Kabel dilepas", "success");
+                toast("Cable disconnected", "success");
                 onClose();
                 await onChanged();
               } catch (e: any) { toast(e.message, "error"); }
-            }}
-          >
-            <TrashBin className="size-4" /> Putuskan kabel
-          </Button>
+            }}>
+              <TrashBin className="size-4" /> Disconnect cable
+            </Button>
+          </div>
         </div>
-        <TextField aria-label="Vendor SFP" className="hidden">
-          <Label>Vendor</Label>
-          <Input value={media.vendor ?? ""} onChange={(e) => setMedia({ ...media, vendor: (e.target as HTMLInputElement).value })} placeholder="Vendor SFP (opsional)" />
-        </TextField>
       </div>
-    </aside>
+    </motion.aside>
   );
 }
 
@@ -412,7 +462,7 @@ function NumField({ label, value, onChange, step }: { label: string; value: numb
       <input
         type="number"
         step={step ?? "1"}
-        className="w-full rounded-lg border border-neutral-200 px-2 py-1.5"
+        className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 dark:border-neutral-700 dark:bg-neutral-800"
         value={Number.isFinite(value) ? value : 0}
         onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
       />

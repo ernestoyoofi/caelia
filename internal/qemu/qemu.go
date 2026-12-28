@@ -15,8 +15,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -30,6 +32,14 @@ type Runner struct {
 	QemuBinary  string
 	OnEvent     func(kind, nodeUID, msg string)
 	OnTelemetry func(nodeUID string, tel Telemetry)
+
+	mu       sync.Mutex
+	prevTick map[string]prevSample
+}
+
+type prevSample struct {
+	ticks uint64
+	at    time.Time
 }
 
 type Telemetry struct {
@@ -75,11 +85,11 @@ func (r *Runner) EnsureOverlay(n *store.Node) error {
 		return nil
 	}
 	if n.Image == "" {
-		return fmt.Errorf("node %s has no base image", n.UID)
+		return fmt.Errorf("this node has no base image set (image is empty)")
 	}
 	base := filepath.Join(r.BaseDir, n.Image)
 	if _, err := os.Stat(base); err != nil {
-		return fmt.Errorf("base image not found: %s", base)
+		return fmt.Errorf("base image %q not found: expected file %s (upload it in Config > Base images, or place it in the base-images folder on the host)", n.Image, base)
 	}
 	_ = os.MkdirAll(filepath.Dir(ov), 0o755)
 	cmd := exec.Command("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", base, ov)
@@ -153,12 +163,12 @@ func ValidateCustomOpts(opts string, isCustom bool) error {
 	for i, f := range fields {
 		switch f {
 		case "-netdev", "-nic":
-			return fmt.Errorf("argumen %s tidak boleh diatur manual untuk node non-custom (area ethernet dikelola Caelia)", f)
+			return fmt.Errorf("argument %s may not be set manually on non-custom nodes (the ethernet area is managed by Caelia)", f)
 		case "-device":
 			if i+1 < len(fields) {
 				v := fields[i+1]
 				if strings.Contains(v, "virtio-net") || strings.Contains(v, "e1000") || strings.Contains(v, "rtl8139") {
-					return fmt.Errorf("argumen -device NIC tidak boleh diatur manual untuk node non-custom")
+					return fmt.Errorf("the -device NIC argument may not be set manually on non-custom nodes")
 				}
 			}
 		}
@@ -221,7 +231,7 @@ func (r *Runner) Start(ctx context.Context, n *store.Node, configDrive string) e
 			src := filepath.Join(r.BaseDir, "OVMF_VARS.fd")
 			b, err := os.ReadFile(src)
 			if err != nil {
-				return fmt.Errorf("OVMF_VARS.fd tidak ditemukan di base-images: %w", err)
+				return fmt.Errorf("OVMF_VARS.fd not found in base-images: %w", err)
 			}
 			_ = os.MkdirAll(filepath.Dir(vars), 0o700)
 			_ = os.WriteFile(vars, b, 0o600)
@@ -423,13 +433,30 @@ func (r *Runner) SampleTelemetry(n *store.Node, sampleNet func(iface string) (rx
 	if pid > 0 {
 		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
 			f := strings.Fields(string(b))
-			// utime(13) stime(14) in clock ticks (field index 13/14 zero-based 13,14)
+			// fields 14/15 (1-based) are utime/stime in clock ticks (100/s on Linux x86)
 			if len(f) > 14 {
 				ut, _ := strconv.ParseUint(f[13], 10, 64)
 				st, _ := strconv.ParseUint(f[14], 10, 64)
-				_ = ut
-				_ = st
-				// CPU% computed by caller diffing samples; store raw sum in RAMMB placeholder not used.
+				total := ut + st
+				now := time.Now()
+				r.mu.Lock()
+				if r.prevTick == nil {
+					r.prevTick = map[string]prevSample{}
+				}
+				prev, ok := r.prevTick[n.UID]
+				r.prevTick[n.UID] = prevSample{ticks: total, at: now}
+				r.mu.Unlock()
+				if ok {
+					elapsed := now.Sub(prev.at).Seconds()
+					if elapsed > 0 {
+						const ticksPerSec = 100.0
+						cpus := float64(runtime.NumCPU())
+						if cpus < 1 {
+							cpus = 1
+						}
+						tel.CPUPercent = float64(total-prev.ticks) / (elapsed * ticksPerSec * cpus) * 100
+					}
+				}
 			}
 		}
 		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {

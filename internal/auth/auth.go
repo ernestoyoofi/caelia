@@ -121,7 +121,7 @@ func New(st *store.Store, secret []byte, setupKey string) (*Service, string) {
 // SetupNeeded reports whether the first-run setup still has to happen.
 func (a *Service) SetupNeeded() bool { return !a.store.HasAnyUser() }
 
-var ErrSetupDone = errors.New("setup sudah selesai")
+var ErrSetupDone = errors.New("setup already completed")
 
 // Setup creates the single user when (and only when) no user exists yet and
 // the caller presents the setup key. Attempts are rate-limited by the caller.
@@ -134,10 +134,10 @@ func (a *Service) Setup(username, password, key string) error {
 		return ErrBadCredentials
 	}
 	if len(username) < 3 {
-		return errors.New("username minimal 3 karakter")
+		return errors.New("username must be at least 3 characters")
 	}
 	if len(password) < 8 {
-		return errors.New("password minimal 8 karakter")
+		return errors.New("password must be at least 8 characters")
 	}
 	h, err := HashPassword(password)
 	if err != nil {
