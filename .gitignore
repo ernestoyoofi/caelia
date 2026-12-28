@@ -25,3 +25,42 @@ data/
 .DS_Store
 .idea/
 .vscode/
+
+# Local-only specifications (never pushed)
+PRD.md
+ARCHITECTURE.md
+
+# Secrets & credentials (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.agekey
+credentials
+credentials.*
+secrets/
+.secrets/
+bridge-tunnel/
+**/bridge-tunnel/
+
+# Runtime data & archives
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.caeliaboard
+*.key.caeliaboard
+*.open.caeliaboard
+
+# Logs & build artifacts
+*.log
+coverage.out
+/caelia
+node_modules/
+.vite/
+*.tsbuildinfo

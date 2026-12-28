@@ -510,7 +510,7 @@ func (s *Server) runExport(jobID string, req exportReq) {
 		job.Message = file + " + " + keyFile
 	}
 	_ = s.Store.SaveJob(job)
-	s.Emit("export_done", "", "arsip tersimpan di host: "+job.Message)
+	s.Emit("export_done", "", "archive stored on host: "+job.Message)
 	// Wait 10 seconds, then unpause automatically.
 	time.Sleep(10 * time.Second)
 	s.unfreezeAll()

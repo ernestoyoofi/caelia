@@ -878,7 +878,7 @@ func (s *Server) Power(uid, action string, manual bool) error {
 	switch action {
 	case "pause":
 		if !store.IsVM(n) {
-			return fmt.Errorf("pause hanya untuk VM")
+			return fmt.Errorf("pause is only available for VMs")
 		}
 		if err := s.Runner.Freeze(uid); err != nil {
 			return err
@@ -889,7 +889,7 @@ func (s *Server) Power(uid, action string, manual bool) error {
 		return nil
 	case "resume":
 		if !store.IsVM(n) {
-			return fmt.Errorf("resume hanya untuk VM")
+			return fmt.Errorf("resume is only available for VMs")
 		}
 		if err := s.Runner.Unfreeze(uid); err != nil {
 			return err

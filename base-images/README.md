@@ -1,23 +1,24 @@
 # Base Images
 
-Image contoh bawaan varian Docker **full** (`docker/Dockerfile` target `full`)
-disalin dari folder ini saat build. Varian **clean** tidak membawa folder ini.
+Example images bundled into the **full** Docker variant (`docker/Dockerfile`
+target `full`) are copied from this folder at build time. The **clean**
+variant ships without this folder.
 
-Unduh dari sumber resmi dan verifikasi sha256 sebelum dipakai, contoh:
+Download from the official sources and verify sha256 before use, for example:
 
-- **Alpine Linux (virt) x86_64** — https://dl-cdn.alpinelinux.org/alpine/ (compute/machine, switch managed via OpenWrt)
-- **MikroTik CHR x86** — https://mikrotik.com/download/chr (router; level *free* membatasi upload per interface ke 1 Mbps)
-- **OpenWrt x86-64** — https://downloads.openwrt.org/releases/ (router & switch managed)
+- **Alpine Linux (virt) x86_64** - https://dl-cdn.alpinelinux.org/alpine/ (compute machines, managed switches via OpenWrt)
+- **MikroTik CHR x86** - https://mikrotik.com/download/chr (routers; the *free* level caps upload per interface at 1 Mbps)
+- **OpenWrt x86-64** - https://downloads.openwrt.org/releases/ (routers and managed switches)
 
-Hasil akhir di folder ini (read-only saat runtime, overlay dibuat per node):
+Final layout in this folder (read-only at runtime, each node gets its own overlay):
 
 ```text
 base-images/
-├── alpine-virt.qcow2
-├── chr.qcow2
-└── openwrt.qcow2
+|-- alpine-virt.qcow2
+|-- chr.qcow2
+|-- openwrt.qcow2
 ```
 
-> Catatan: SwOS tidak memiliki image VM resmi dari MikroTik. Untuk node
-> switch managed bawaan dipakai OpenWrt/Alpine; image SwOS pihak ketiga
-> hanya lewat impor manual oleh pengguna.
+> Note: SwOS has no official VM image from MikroTik. Managed-switch nodes
+> ship with OpenWrt/Alpine by default; third-party SwOS images are imported
+> manually by the user.

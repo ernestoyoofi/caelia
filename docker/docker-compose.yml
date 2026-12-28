@@ -8,7 +8,7 @@ services:
       - /dev/net/tun
     cap_add:
       - NET_ADMIN
-    # Fallback hanya bila host membatasi netlink/wg via sysctl:
+    # Fallback only if the host restricts netlink/wg via sysctl:
     # privileged: true
     ports:
       - "8080:8080"
@@ -17,9 +17,9 @@ services:
     environment:
       CAELIA_ADDR: ":8080"
       CAELIA_DATA_DIR: "/data"
-      # Kunci setup pertama: buat akun lewat form setup di UI dengan key ini.
-      # Bila kosong, key digenerate dan dicetak sekali di log container
-      # (`docker compose logs caelia`). Setelah akun dibuat, key tidak berlaku lagi.
+      # First-run setup key: create the account through the UI setup form with this key.
+      # When empty, a key is generated and printed once in the container log
+      # (`docker compose logs caelia`). Once the account exists, the key no longer applies.
       CAELIA_SETUP_KEY: "${CAELIA_SETUP_KEY:-}"
 
 volumes:
