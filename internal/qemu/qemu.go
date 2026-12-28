@@ -460,6 +460,9 @@ func (r *Runner) WatchEvents(uid string, onShutdown func(guest bool)) {
 		return
 	}
 	defer c.conn.Close()
+	// The handshake's call() set a 10s deadline on this connection; clear it
+	// or the event loop dies seconds after the VM starts.
+	_ = c.conn.SetDeadline(time.Time{})
 	for {
 		m, err := c.recv()
 		if err != nil {
