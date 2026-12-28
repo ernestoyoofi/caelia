@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"net"
 	"net/http"
@@ -354,11 +355,16 @@ func (s *Server) workspacePayload() map[string]any {
 		doc = map[string]any{}
 	}
 	doc["profiles"] = store.Profiles
+	netMode := s.Runner.NetMode
+	if netMode == "" {
+		netMode = "tap"
+	}
 	doc["host"] = map[string]any{
-		"cpu_count":  hostCPU(),
-		"qemu":       true,
-		"kvm":        fileExists("/dev/kvm"),
-		"networking": fileExists("/dev/net/tun"),
+		"cpu_count":       hostCPU(),
+		"qemu":            true,
+		"kvm":             fileExists("/dev/kvm"),
+		"networking":      fileExists("/dev/net/tun"),
+		"networking_mode": netMode,
 	}
 	return doc
 }
@@ -898,6 +904,12 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 		return nil
 	}
 	if store.IsBridgeSwitch(n) {
+		if s.Runner.NetMode == "socket" {
+			n.ObservedState = "running"
+			_ = s.Store.SaveNode(n)
+			s.Emit("node_running", n.UID, n.Name+" active (socket/multicast fallback, no host bridge)")
+			return nil
+		}
 		br := network.BridgeNameForLink(shortUID(n.UID))
 		if err := network.EnsureBridge(ctx, br); err != nil {
 			n.ObservedState = "error"
@@ -915,12 +927,17 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	}
 	n.ObservedState = "starting"
 	_ = s.Store.SaveNode(n)
-	if len(n.Ports) > 0 && !fileExists("/dev/net/tun") {
+	if s.Runner.NetMode == "tap" && len(n.Ports) > 0 && !fileExists("/dev/net/tun") {
 		err := fmt.Errorf("host networking is unavailable: /dev/net/tun not found (run the server with the tun device and NET_ADMIN capability, e.g. Docker --device=/dev/net/tun --cap-add=NET_ADMIN)")
 		n.ObservedState = "error"
 		_ = s.Store.SaveNode(n)
 		s.Emit("node_error", n.UID, n.Name+": "+err.Error())
 		return err
+	}
+	if s.Runner.NetMode == "socket" {
+		s.Runner.SetNetdevOverride(s.socketNetdevPlan(n))
+		s.Emit("net_fallback", n.UID, n.Name+": socket/multicast networking fallback active (no /dev/net/tun on host). Performance may be lower and tc impairment, passive media, WireGuard bridge, and NAT uplink are unavailable.")
+		defer s.Runner.SetNetdevOverride(nil)
 	}
 	if err := s.ensureNetworking(ctx, n); err != nil {
 		n.ObservedState = "error"
@@ -985,7 +1002,56 @@ func (s *Server) stopNodeLocked(ctx context.Context, n *store.Node, force bool) 
 }
 
 // ensureNetworking creates taps + per-link bridges for a VM node's ports.
+// socketNetdevPlan builds per-port QEMU socket netdevs for fallback mode:
+// each cable/switch segment becomes a multicast group, unlinked ports get
+// user-mode networking so the guest interface still exists.
+func (s *Server) socketNetdevPlan(n *store.Node) map[string]string {
+	links, _ := s.Store.Links()
+	linkByPort := map[string]store.Link{}
+	for _, l := range links {
+		if l.Source.NodeID == n.UID {
+			linkByPort[l.Source.PortID] = l
+		}
+		if l.Target.NodeID == n.UID {
+			linkByPort[l.Target.PortID] = l
+		}
+	}
+	plan := map[string]string{}
+	for i, p := range n.Ports {
+		id := fmt.Sprintf("net%d", i)
+		l, linked := linkByPort[p.PortID]
+		if !linked {
+			plan[p.PortID] = "user,id=" + id
+			continue
+		}
+		otherID := l.Target.NodeID
+		if otherID == n.UID {
+			otherID = l.Source.NodeID
+		}
+		segment := "link:" + l.ID
+		if other, err := s.Store.GetNode(otherID); err == nil && store.IsBridgeSwitch(other) {
+			segment = "switch:" + other.UID
+		}
+		group, port := multicastFor(segment)
+		plan[p.PortID] = fmt.Sprintf("socket,id=%s,mcast=%s:%d,localaddr=127.0.0.1", id, group, port)
+	}
+	return plan
+}
+
+// multicastFor derives a deterministic multicast group:port for a segment.
+func multicastFor(segment string) (string, int) {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(segment))
+	v := h.Sum32()
+	group := fmt.Sprintf("239.%d.%d.%d", (v>>16)&0xff, (v>>8)&0xff, v&0xff)
+	port := 20000 + int(v%20000)
+	return group, port
+}
+
 func (s *Server) ensureNetworking(ctx context.Context, n *store.Node) error {
+	if s.Runner.NetMode == "socket" {
+		return nil // segment wiring lives in the QEMU socket netdevs
+	}
 	links, _ := s.Store.Links()
 	linkByPort := map[string]store.Link{}
 	for _, l := range links {

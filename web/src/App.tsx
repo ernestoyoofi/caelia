@@ -209,7 +209,7 @@ export default function App() {
             st.pushHistory(msg.uid, { t: now, cpu: msg.telemetry.cpu_percent ?? 0, ram: msg.telemetry.ram_mb ?? 0, rxRate, txRate });
           } else if (msg.type === "event") {
             const ev = msg.event;
-            const interesting = ["node_crashed", "node_error", "export_done", "export_failed", "import_done", "link_state"];
+            const interesting = ["node_crashed", "node_error", "export_done", "export_failed", "import_done", "link_state", "net_fallback"];
             if (interesting.includes(ev.kind)) {
               toast(ev.message, ev.kind.includes("crash") || ev.kind.includes("error") || ev.kind.includes("failed") ? "error" : "info");
             }
@@ -637,6 +637,14 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
           <ArrowRightFromLine className="size-4" /> Logout
         </Button>
       </div>
+
+      {ws?.host?.networking_mode === "socket" ? (
+        <div role="status" className="absolute left-3 top-14 z-30 max-w-[440px] rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-900 shadow-lg dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100">
+          <b>Fallback networking active.</b> This host has no usable tap device (/dev/net/tun), so QEMU socket/multicast networking is used instead.
+          It works, but performance may be lower, and tc impairment, passive-media emulation, the WireGuard bridge, and NAT uplink are unavailable.
+          For full speed, run the server where /dev/net/tun and NET_ADMIN are available.
+        </div>
+      ) : null}
 
       {error ? (
         <div role="alert" className="absolute left-1/2 top-16 z-30 flex -translate-x-1/2 items-center gap-3 rounded-full bg-red-600 px-4 py-2 text-[13px] text-white shadow-xl">

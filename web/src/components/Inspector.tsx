@@ -270,6 +270,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
             <KV k="Profile" v={node.profile} />
             <KV k="Firmware / machine" v={`${node.firmware} · ${node.machine}`} />
             {isVM ? <KV k="CPU / RAM" v={`${node.cpu} vCPU · ${node.ram_mb} MB${node.locked ? " (from template)" : ""}`} /> : <KV k="Resources" v="Passive device, 0 MB RAM" />}
+            <KV k="Networking" v={ws?.host?.networking_mode === "socket" ? "socket/multicast (fallback, slower)" : "tap (native)"} />
             <KV k="Desired state" v={node.desired_power} />
             <KV k="Auto-restart attempts" v={String(node.restart_attempts)} />
             {node.pid ? <KV k="QEMU PID" v={String(node.pid)} /> : null}

@@ -103,7 +103,7 @@ export interface Workspace {
   racks: Rack[];
   shapes: Shape[];
   profiles?: Profile[];
-  host?: { cpu_count: number; kvm: boolean; networking: boolean };
+  host?: { cpu_count: number; kvm: boolean; networking: boolean; networking_mode?: string };
 }
 
 export interface Telemetry {

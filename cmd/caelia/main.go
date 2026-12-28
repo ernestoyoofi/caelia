@@ -84,6 +84,12 @@ func main() {
 		BaseDir:    baseDir,
 		RuntimeDir: filepath.Join(dataDir, "run"),
 		QemuBinary: qemuBin,
+		NetMode:    qemu.ProbeNetMode(),
+	}
+	if runner.NetMode == "socket" {
+		logger.Warn("native tap networking unavailable (/dev/net/tun missing or tap creation failed): falling back to QEMU socket/multicast networking. Performance may be lower and tc impairment, passive media emulation, WireGuard bridge, and NAT uplink are unavailable.")
+	} else {
+		logger.Info("native tap networking available (/dev/net/tun)")
 	}
 	h := hub.New()
 	arch := &archive.Manager{

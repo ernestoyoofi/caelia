@@ -32,9 +32,15 @@ type Runner struct {
 	QemuBinary  string
 	OnEvent     func(kind, nodeUID, msg string)
 	OnTelemetry func(nodeUID string, tel Telemetry)
+	// NetMode is "tap" (native /dev/net/tun, full features) or "socket"
+	// (QEMU socket/multicast fallback when tap is unavailable on the host).
+	NetMode string
 
 	mu       sync.Mutex
 	prevTick map[string]prevSample
+
+	netdevOverride map[string]string
+	netMu          sync.Mutex
 }
 
 type prevSample struct {
@@ -106,10 +112,28 @@ func (r *Runner) ResetDisk(n *store.Node) error {
 	return r.EnsureOverlay(n)
 }
 
+// ProbeNetMode reports "tap" when a tap device can actually be created on
+// this host (the native, fastest path), and "socket" otherwise. The probe
+// creates and immediately deletes a throwaway tap interface.
+func ProbeNetMode() string {
+	if _, err := os.Stat("/dev/net/tun"); err != nil {
+		return "socket"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := exec.CommandContext(ctx, "ip", "tuntap", "add", "dev", "caelia-probe0", "mode", "tap").Run(); err != nil {
+		return "socket"
+	}
+	_ = exec.CommandContext(ctx, "ip", "link", "del", "caelia-probe0").Run()
+	return "tap"
+}
+
 // BuildArgs constructs the qemu-system-x86_64 command line. Ethernet area
 // (-netdev/-device for NICs, MACs, PCI slots) is owned by Caelia; user
 // custom options may not redefine it (enforced by ValidateCustomOpts).
-func (r *Runner) BuildArgs(n *store.Node, configDrive string) ([]string, error) {
+// netdevOverride, when set for a port, replaces the default tap netdev
+// (used by the socket/multicast fallback networking mode).
+func (r *Runner) BuildArgs(n *store.Node, configDrive string, netdevOverride map[string]string) ([]string, error) {
 	args := []string{
 		"-name", "caelia-" + n.UID,
 		"-machine", n.Machine + ",accel=kvm:tcg",
@@ -138,8 +162,14 @@ func (r *Runner) BuildArgs(n *store.Node, configDrive string) ([]string, error) 
 	}
 	for i, p := range n.Ports {
 		id := fmt.Sprintf("net%d", i)
-		args = append(args, "-netdev", "tap,id="+id+",ifname="+p.HostIf+",script=no,downscript=no")
-		args = append(args, "-device", fmt.Sprintf("%s,netdev=%s,mac=%s,id=%s,bus=pci.0,addr=%s",
+		if override, ok := netdevOverride[p.PortID]; ok && override != "" {
+			args = append(args, "-netdev", override)
+		} else {
+			args = append(args, "-netdev", "tap,id="+id+",ifname="+p.HostIf+",script=no,downscript=no")
+		}
+		// No bus= here: bus names differ between pc (pci.0) and q35, and
+		// addr= alone lands on the first suitable bus on both machines.
+		args = append(args, "-device", fmt.Sprintf("%s,netdev=%s,mac=%s,id=%s,addr=%s",
 			n.NICModel, id, p.MAC, "nic"+p.PortID, p.PCIAddr))
 	}
 	if n.CustomQemuOpts != "" {
@@ -212,6 +242,20 @@ func SplitArgs(s string) ([]string, error) {
 	return out, nil
 }
 
+// NetdevOverride is set by the API layer for the next Start call when the
+// host runs in socket fallback mode (per-port -netdev strings).
+func (r *Runner) SetNetdevOverride(m map[string]string) {
+	r.netMu.Lock()
+	r.netdevOverride = m
+	r.netMu.Unlock()
+}
+
+func (r *Runner) getNetdevOverride() map[string]string {
+	r.netMu.Lock()
+	defer r.netMu.Unlock()
+	return r.netdevOverride
+}
+
 func (r *Runner) Start(ctx context.Context, n *store.Node, configDrive string) error {
 	if err := r.EnsureOverlay(n); err != nil {
 		return err
@@ -220,7 +264,7 @@ func (r *Runner) Start(ctx context.Context, n *store.Node, configDrive string) e
 	if bin == "" {
 		bin = "qemu-system-x86_64"
 	}
-	args, err := r.BuildArgs(n, configDrive)
+	args, err := r.BuildArgs(n, configDrive, r.getNetdevOverride())
 	if err != nil {
 		return err
 	}

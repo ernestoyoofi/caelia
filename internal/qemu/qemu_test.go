@@ -39,7 +39,7 @@ func TestBuildArgs(t *testing.T) {
 		UID: "u1", Machine: "pc", CPU: 1, RAMMB: 512, NICModel: "virtio-net-pci",
 		Ports: []store.Port{{PortID: "p0", MAC: "52:54:00:00:00:01", HostIf: "tap-u1-p0", PCIAddr: "0x10"}},
 	}
-	args, err := r.BuildArgs(n, "")
+	args, err := r.BuildArgs(n, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
