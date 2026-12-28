@@ -1,0 +1,25 @@
+services:
+  caelia:
+    image: ghcr.io/ernestoyoofi/caelia:latest
+    container_name: caelia
+    restart: unless-stopped
+    devices:
+      - /dev/kvm
+      - /dev/net/tun
+    cap_add:
+      - NET_ADMIN
+    # Fallback hanya bila host membatasi netlink/wg via sysctl:
+    # privileged: true
+    ports:
+      - "8080:8080"
+    volumes:
+      - caelia-data:/data
+    environment:
+      CAELIA_ADDR: ":8080"
+      CAELIA_DATA_DIR: "/data"
+      # Diisi saat setup pertama bila belum ada user di database.
+      CAELIA_SETUP_USER: "${CAELIA_SETUP_USER:-admin}"
+      CAELIA_SETUP_PASSWORD: "${CAELIA_SETUP_PASSWORD:-}"
+
+volumes:
+  caelia-data:

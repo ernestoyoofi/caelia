@@ -1,0 +1,1178 @@
+// Package api exposes the REST + WebSocket surface: auth, workspace CRUD,
+// node lifecycle (desired vs observed state + reconciler), links/racks,
+// archives, realtime events and serial TTY bridging.
+package api
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/gofrs/uuid/v5"
+
+	"github.com/ernestoyoofi/caelia/internal/archive"
+	"github.com/ernestoyoofi/caelia/internal/auth"
+	"github.com/ernestoyoofi/caelia/internal/hub"
+	"github.com/ernestoyoofi/caelia/internal/network"
+	"github.com/ernestoyoofi/caelia/internal/qemu"
+	"github.com/ernestoyoofi/caelia/internal/store"
+	"github.com/ernestoyoofi/caelia/internal/wizard"
+)
+
+type Server struct {
+	Store    *store.Store
+	Auth     *auth.Service
+	Hub      *hub.Hub
+	Runner   *qemu.Runner
+	Archive  *archive.Manager
+	DataDir  string
+	WebDir   string
+	Addr     string
+
+	mu           sync.Mutex
+	nodeLocks    map[string]*sync.Mutex
+	stopping     map[string]bool
+	flapCancel   map[string]context.CancelFunc
+	exportMu     sync.Mutex // held during a frozen export
+	exportActive bool
+	OnEvent      func(ev store.Event)
+}
+
+func NewServer(st *store.Store, a *auth.Service, h *hub.Hub, r *qemu.Runner, ar *archive.Manager, dataDir, webDir string) *Server {
+	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, WebDir: webDir,
+		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, flapCancel: map[string]context.CancelFunc{}}
+	r.OnEvent = func(kind, uid, msg string) { s.Emit(kind, uid, msg) }
+	return s
+}
+
+func (s *Server) Emit(kind, uid, msg string) {
+	ev := s.Store.LogEvent(kind, uid, msg)
+	b, _ := json.Marshal(map[string]any{"type": "event", "event": ev})
+	s.Hub.Broadcast(b)
+}
+
+func (s *Server) nodeLock(uid string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.nodeLocks[uid]
+	if !ok {
+		m = &sync.Mutex{}
+		s.nodeLocks[uid] = m
+	}
+	return m
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]any{"error": msg})
+}
+
+func decode(r *http.Request, v any) error {
+	defer r.Body.Close()
+	return json.NewDecoder(r.Body).Decode(v)
+}
+
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		return strings.TrimSpace(strings.Split(xff, ",")[0])
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func (s *Server) Routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"status": "ok", "time": time.Now().UTC().Format(time.RFC3339)})
+	})
+	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.withAuth(s.handleLogout))
+	mux.HandleFunc("GET /api/auth/me", s.withAuth(func(w http.ResponseWriter, r *http.Request, c *auth.Claims) {
+		writeJSON(w, 200, map[string]any{"username": c.Username})
+	}))
+	mux.HandleFunc("GET /api/profiles", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, store.Profiles)
+	}))
+	mux.HandleFunc("GET /api/workspace", s.withAuthAny(s.handleWorkspace))
+	mux.HandleFunc("POST /api/nodes", s.withAuthAny(s.handleCreateNode))
+	mux.HandleFunc("GET /api/nodes/{uid}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
+		n, err := s.Store.GetNode(r.PathValue("uid"))
+		if err != nil {
+			writeErr(w, 404, "node tidak ditemukan")
+			return
+		}
+		writeJSON(w, 200, n)
+	}))
+	mux.HandleFunc("PATCH /api/nodes/{uid}", s.withAuthAny(s.handlePatchNode))
+	mux.HandleFunc("DELETE /api/nodes/{uid}", s.withAuthAny(s.handleDeleteNode))
+	mux.HandleFunc("POST /api/nodes/{uid}/duplicate", s.withAuthAny(s.handleDuplicateNode))
+	mux.HandleFunc("POST /api/nodes/{uid}/power", s.withAuthAny(s.handlePower))
+	mux.HandleFunc("POST /api/nodes/{uid}/reset-disk", s.withAuthAny(s.handleResetDisk))
+	mux.HandleFunc("POST /api/nodes/{uid}/ports", s.withAuthAny(s.handleAddPort))
+	mux.HandleFunc("POST /api/workspace/nodes/power", s.withAuthAny(s.handleBatchPower))
+	mux.HandleFunc("POST /api/links", s.withAuthAny(s.handleCreateLink))
+	mux.HandleFunc("PATCH /api/links/{id}", s.withAuthAny(s.handlePatchLink))
+	mux.HandleFunc("DELETE /api/links/{id}", s.withAuthAny(s.handleDeleteLink))
+	mux.HandleFunc("GET /api/links/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
+		ls, _ := s.Store.Links()
+		for _, l := range ls {
+			if l.ID == r.PathValue("id") {
+				writeJSON(w, 200, l)
+				return
+			}
+		}
+		writeErr(w, 404, "link tidak ditemukan")
+	}))
+	mux.HandleFunc("POST /api/racks/group", s.withAuthAny(s.handleGroupRack))
+	mux.HandleFunc("POST /api/racks/{id}/rename", s.withAuthAny(s.handleRenameRack))
+	mux.HandleFunc("POST /api/racks/{id}/ungroup", s.withAuthAny(s.handleUngroupRack))
+	mux.HandleFunc("POST /api/shapes", s.withAuthAny(s.handleUpsertShape))
+	mux.HandleFunc("DELETE /api/shapes/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
+		_ = s.Store.DeleteShape(r.PathValue("id"))
+		writeJSON(w, 200, map[string]any{"ok": true})
+	}))
+	mux.HandleFunc("GET /api/archives", s.withAuthAny(s.handleListArchives))
+	mux.HandleFunc("POST /api/archive/export", s.withAuthAny(s.handleExport))
+	mux.HandleFunc("POST /api/archive/import", s.withAuthAny(s.handleImport))
+	mux.HandleFunc("GET /api/archives/{name}/download", s.withAuthAny(s.handleDownloadArchive))
+	mux.HandleFunc("DELETE /api/archives/{name}", s.withAuthAny(s.handleDeleteArchive))
+	mux.HandleFunc("GET /api/jobs/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
+		j, err := s.Store.Job(r.PathValue("id"))
+		if err != nil {
+			writeErr(w, 404, "job tidak ditemukan")
+			return
+		}
+		writeJSON(w, 200, j)
+	}))
+	mux.HandleFunc("GET /api/events", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
+		limit := 100
+		if v := r.URL.Query().Get("limit"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 1000 {
+				limit = n
+			}
+		}
+		evs, _ := s.Store.Events(limit)
+		writeJSON(w, 200, evs)
+	}))
+	mux.HandleFunc("GET /api/ws/events", s.withAuthAny(s.handleWSEvents))
+	mux.HandleFunc("GET /api/ws/tty/{uid}", s.withAuthAny(s.handleWSTTY))
+
+	// Static SPA (web built by Vite into WebDir) with fallback.
+	if s.WebDir != "" {
+		if _, err := os.Stat(s.WebDir); err == nil {
+			fs := http.FileServer(http.Dir(s.WebDir))
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/api/") {
+					writeErr(w, 404, "endpoint tidak ditemukan")
+					return
+				}
+				p := filepath.Join(s.WebDir, filepath.Clean(r.URL.Path))
+				if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+					fs.ServeHTTP(w, r)
+					return
+				}
+				http.ServeFile(w, r, filepath.Join(s.WebDir, "index.html"))
+			})
+		}
+	}
+	return mux
+}
+
+type authCtxKey struct{}
+
+func (s *Server) withAuth(h func(http.ResponseWriter, *http.Request, *auth.Claims)) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		c, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		h(w, r, c)
+	}
+}
+
+func (s *Server) withAuthAny(h func(http.ResponseWriter, *http.Request)) func(http.ResponseWriter, *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.authenticate(w, r); !ok {
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
+	var tok string
+	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+		tok = strings.TrimPrefix(authz, "Bearer ")
+	} else if c, err := r.Cookie("caelia_token"); err == nil {
+		tok = c.Value
+	} else if q := r.URL.Query().Get("token"); q != "" {
+		// WebSocket can't set headers in browsers; token via query is accepted
+		// only for ws paths (checked by caller prefix).
+		if strings.HasPrefix(r.URL.Path, "/api/ws/") {
+			tok = q
+		}
+	}
+	if tok == "" {
+		writeErr(w, 401, "belum login")
+		return nil, false
+	}
+	c, err := s.Auth.Parse(tok)
+	if err != nil {
+		writeErr(w, 401, err.Error())
+		return nil, false
+	}
+	return c, true
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "body tidak valid")
+		return
+	}
+	token, exp, err := s.Auth.Login(req.Username, req.Password, clientIP(r))
+	if err == auth.ErrRateLimited {
+		writeErr(w, 429, err.Error())
+		return
+	}
+	if err != nil {
+		writeErr(w, 401, err.Error())
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "caelia_token", Value: token, Path: "/", HttpOnly: true,
+		Expires: exp, SameSite: http.SameSiteLaxMode})
+	writeJSON(w, 200, map[string]any{"token": token, "expires_at": exp.Format(time.RFC3339), "username": req.Username})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, c *auth.Claims) {
+	_ = s.Auth.Logout(c.JTI)
+	http.SetCookie(w, &http.Cookie{Name: "caelia_token", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
+	name := s.Store.Meta("workspace_name")
+	if name == "" {
+		name = "default"
+	}
+	doc, _ := s.Store.WorkspaceDoc(name)
+	doc["profiles"] = store.Profiles
+	doc["host"] = map[string]any{
+		"cpu_count":  hostCPU(),
+		"qemu":       s.Runner.QemuBinary == "" || true,
+		"kvm":        fileExists("/dev/kvm"),
+		"networking": fileExists("/dev/net/tun"),
+	}
+	writeJSON(w, 200, doc)
+}
+
+func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+func hostCPU() int {
+	if n := strconv.Itoa(osNumCPU()); n != "" {
+		v, _ := strconv.Atoi(n)
+		return v
+	}
+	return 0
+}
+func osNumCPU() int { return runtime.NumCPU() }
+
+// --- node creation ---
+
+func randomMAC() string {
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
+}
+
+func (s *Server) freshMAC() string {
+	for i := 0; i < 100; i++ {
+		m := randomMAC()
+		if !s.Store.MACInUse(m) {
+			return m
+		}
+	}
+	return randomMAC()
+}
+
+func (s *Server) nextNodeName(profileLabel string) string {
+	nodes, _ := s.Store.Nodes()
+	max := 0
+	prefix := profileLabel + " - Node"
+	for _, n := range nodes {
+		if strings.HasPrefix(n.Name, prefix) {
+			rest := strings.TrimPrefix(n.Name, prefix)
+			if v, err := strconv.Atoi(rest); err == nil && v > max {
+				max = v
+			}
+		}
+	}
+	return fmt.Sprintf("%s%d", prefix, max+1)
+}
+
+type createNodeReq struct {
+	Profile        string          `json:"profile"`
+	Name           string          `json:"name,omitempty"`
+	Image          string          `json:"image,omitempty"`
+	CPU            int             `json:"cpu,omitempty"`
+	RAMMB          int             `json:"ram_mb,omitempty"`
+	CustomQemuOpts string          `json:"custom_qemu_opts,omitempty"`
+	Ports          []store.PortDef `json:"ports,omitempty"` // custom nodes only
+	Position       *store.Position `json:"position,omitempty"`
+	Wizard         *wizard.Config  `json:"wizard,omitempty"`
+}
+
+func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
+	if s.exportBusy() {
+		writeErr(w, 409, "export sedang berjalan (workspace dibekukan), tunggu sampai selesai")
+		return
+	}
+	var req createNodeReq
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "body tidak valid")
+		return
+	}
+	prof, ok := store.ProfileByID(req.Profile)
+	if !ok {
+		writeErr(w, 400, "profil tidak dikenal: "+req.Profile)
+		return
+	}
+	isCustom := prof.Type == "custom"
+	if err := qemu.ValidateCustomOpts(req.CustomQemuOpts, isCustom); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
+	uid := uuid.Must(uuid.NewV7()).String()
+	short := uid
+	if len(short) > 8 {
+		short = short[:8]
+	}
+	n := &store.Node{
+		UID: uid, Type: prof.Type, Subtype: prof.Subtype, Profile: prof.ID, ProfileVersion: "builtin-1",
+		Image: prof.Image, Firmware: prof.Firmware, Machine: prof.Machine, NICModel: prof.NICModel,
+		CPU: prof.CPU, RAMMB: prof.RAMMB, Locked: prof.Locked, CustomQemuOpts: req.CustomQemuOpts,
+		DesiredPower: "off", ObservedState: "created", Power: "on",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if req.Image != "" {
+		n.Image = req.Image
+	}
+	if !prof.Locked {
+		if req.CPU > 0 {
+			n.CPU = req.CPU
+		}
+		if req.RAMMB > 0 {
+			n.RAMMB = req.RAMMB
+		}
+	}
+	if req.Position != nil {
+		n.Position = *req.Position
+	} else {
+		nodes, _ := s.Store.Nodes()
+		n.Position = store.Position{X: float64(len(nodes)*40 + 120), Y: float64(len(nodes)*30 + 100)}
+	}
+	name := req.Name
+	if name == "" {
+		name = s.nextNodeName(prof.Label)
+		// shorten label for known long profiles
+		name = strings.Replace(name, "Managed Switch (OpenWrt, 5 port) - Node", "ManagedSwitch - Node", 1)
+		name = strings.Replace(name, "Unmanaged Switch (Bridge, 4 port) - Node", "UnmanagedSwitch - Node", 1)
+		name = strings.Replace(name, "HTB Media Converter - Node", "HTB - Node", 1)
+	}
+	n.Name = name
+	// display name uses short profile label portion before " ("
+	_ = short
+
+	defs := prof.Ports
+	if isCustom && len(req.Ports) > 0 {
+		defs = req.Ports
+	}
+	slotIdx := map[string]int{}
+	for i, d := range defs {
+		slot := d.Slot
+		if slot == "" {
+			slot = "onboard"
+		}
+		ourIdx := slotIdx[slot]
+		slotIdx[slot]++
+		mac := ""
+		hostIf := ""
+		if store.IsVM(n) {
+			mac = s.freshMAC()
+			hostIf = fmt.Sprintf("tap-%s-p%d", short, i)
+		}
+		n.Ports = append(n.Ports, store.Port{
+			PortID: fmt.Sprintf("p%d", i), Label: d.Label, Kind: d.Kind, GuestIface: d.GuestIface,
+			PCIAddr: fmt.Sprintf("0x%x", store.PCIBase(slot)+ourIdx), MAC: mac, HostIf: hostIf, Slot: slot,
+		})
+	}
+	if prof.Type == "passive" {
+		n.MediaProfile = "cat6-1g"
+		if prof.Subtype == "htb" {
+			n.MediaProfile = "sfp-1g"
+		}
+	}
+	if err := s.Store.CreateNode(n); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if req.Wizard != nil && prof.Type == "compute" {
+		outDir := filepath.Join(s.DataDir, "nodes", uid, "configdrive-src")
+		iso, err := wizard.Generate(n, *req.Wizard, outDir)
+		if err != nil {
+			s.Emit("wizard_error", uid, err.Error())
+		} else if iso == "" {
+			s.Emit("wizard_error", uid, "xorrisofs tidak tersedia di host; config drive belum dibuat sebagai ISO")
+		} else {
+			s.Emit("wizard_ok", uid, "config drive dibuat untuk "+n.Name)
+		}
+	}
+	s.Emit("node_created", uid, fmt.Sprintf("%s (%s) dibuat", n.Name, n.Profile))
+	writeJSON(w, 201, n)
+}
+
+func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node tidak ditemukan")
+		return
+	}
+	var req struct {
+		Name           *string          `json:"name,omitempty"`
+		Position       *store.Position  `json:"position,omitempty"`
+		Image          *string          `json:"image,omitempty"`
+		CPU            *int             `json:"cpu,omitempty"`
+		RAMMB          *int             `json:"ram_mb,omitempty"`
+		CustomQemuOpts *string          `json:"custom_qemu_opts,omitempty"`
+		Power          *string          `json:"power,omitempty"` // passive on|off
+		MediaProfile   *string          `json:"media_profile,omitempty"`
+		RackID         *string          `json:"rack_id,omitempty"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "body tidak valid")
+		return
+	}
+	if n.Locked && (req.CPU != nil || req.RAMMB != nil) {
+		writeErr(w, 409, "profil hardware terkunci: CPU/RAM mengikuti template profil")
+		return
+	}
+	if req.CustomQemuOpts != nil {
+		if err := qemu.ValidateCustomOpts(*req.CustomQemuOpts, n.Type == "custom"); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		n.CustomQemuOpts = *req.CustomQemuOpts
+	}
+	if req.Name != nil {
+		n.Name = *req.Name
+	}
+	if req.Position != nil {
+		n.Position = *req.Position
+	}
+	if req.Image != nil {
+		n.Image = *req.Image
+	}
+	if req.CPU != nil {
+		n.CPU = *req.CPU
+	}
+	if req.RAMMB != nil {
+		n.RAMMB = *req.RAMMB
+	}
+	if req.MediaProfile != nil {
+		n.MediaProfile = *req.MediaProfile
+	}
+	if req.RackID != nil {
+		n.RackID = *req.RackID
+	}
+	if req.Power != nil && store.IsPassive(n) {
+		n.Power = *req.Power
+		s.Emit("passive_power", uid, fmt.Sprintf("%s power %s", n.Name, n.Power))
+	}
+	if err := s.Store.SaveNode(n); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.Emit("node_updated", uid, n.Name+" diperbarui")
+	writeJSON(w, 200, n)
+}
+
+func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node tidak ditemukan")
+		return
+	}
+	if n.ObservedState == "running" || n.ObservedState == "starting" {
+		writeErr(w, 409, "node masih hidup; matikan dulu sebelum dihapus")
+		return
+	}
+	lock := s.nodeLock(uid)
+	lock.Lock()
+	defer lock.Unlock()
+	ctx := context.Background()
+	// cleanup host networking owned by this node only
+	for _, p := range n.Ports {
+		if p.HostIf != "" {
+			_ = network.DeleteLink(ctx, p.HostIf)
+		}
+	}
+	if store.IsBridgeSwitch(n) {
+		_ = network.DeleteLink(ctx, network.BridgeNameForLink(shortUID(uid)))
+	}
+	_ = os.RemoveAll(filepath.Join(s.DataDir, "nodes", uid))
+	_ = os.RemoveAll(filepath.Join(s.Runner.RuntimeDir, uid))
+	if err := s.Store.DeleteNode(uid); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.Emit("node_deleted", uid, n.Name+" dihapus")
+	writeJSON(w, 200, map[string]any{"ok": true, "uid": uid})
+}
+
+func shortUID(uid string) string {
+	if len(uid) > 8 {
+		return uid[:8]
+	}
+	return uid
+}
+
+func (s *Server) handleDuplicateNode(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	orig, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node tidak ditemukan")
+		return
+	}
+	clone := *orig // shallow copy; slices rebuilt below
+	clone.UID = uuid.Must(uuid.NewV7()).String()
+	clone.DesiredPower = "off"
+	clone.ObservedState = "created"
+	clone.RestartAttempts = 0
+	clone.PID = 0
+	clone.Name = s.nextNodeName(profileShortName(orig))
+	clone.Position.X += 40
+	clone.Position.Y += 40
+	clone.Ports = nil
+	short := shortUID(clone.UID)
+	for i, p := range orig.Ports {
+		np := p
+		if store.IsVM(orig) {
+			np.MAC = s.freshMAC()
+			np.HostIf = fmt.Sprintf("tap-%s-p%d", short, i)
+		}
+		clone.Ports = append(clone.Ports, np)
+	}
+	if err := s.Store.CreateNode(&clone); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.Emit("node_duplicated", clone.UID, fmt.Sprintf("%s diduplikasi dari %s", clone.Name, orig.Name))
+	writeJSON(w, 201, &clone)
+}
+
+func profileShortName(n *store.Node) string {
+	if p, ok := store.ProfileByID(n.Profile); ok {
+		return p.Label
+	}
+	return n.Profile
+}
+
+func (s *Server) handleResetDisk(w http.ResponseWriter, r *http.Request) {
+	if s.exportBusy() {
+		writeErr(w, 409, "export sedang berjalan")
+		return
+	}
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node tidak ditemukan")
+		return
+	}
+	if store.IsVM(n) && (n.ObservedState == "running" || n.ObservedState == "starting") {
+		writeErr(w, 409, "matikan node dulu sebelum reset disk")
+		return
+	}
+	if err := s.Runner.ResetDisk(n); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.Emit("disk_reset", uid, "overlay "+n.Name+" dibuat ulang dari base image")
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAddPort(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node tidak ditemukan")
+		return
+	}
+	var req struct {
+		Slot string `json:"slot"` // pcie_nic|flexible_module|custom
+	}
+	if err := decode(r, &req); err != nil || req.Slot == "" {
+		writeErr(w, 400, "slot wajib diisi")
+		return
+	}
+	if n.Locked && n.Type != "custom" {
+		prof, _ := store.ProfileByID(n.Profile)
+		if prof == nil || !prof.AddablePCIE {
+			writeErr(w, 409, "profil terkunci tidak bisa menambah port; buat node tipe lain")
+			return
+		}
+	}
+	lock := s.nodeLock(uid)
+	lock.Lock()
+	defer lock.Unlock()
+	if n.ObservedState == "running" || n.ObservedState == "starting" {
+		writeErr(w, 409, "matikan node dulu sebelum menambah NIC")
+		return
+	}
+	idx := len(n.Ports)
+	countSlot := 0
+	for _, p := range n.Ports {
+		if p.Slot == req.Slot {
+			countSlot++
+		}
+	}
+	label := "ethernet " + strconv.Itoa(idx+1)
+	guest := "eth" + strconv.Itoa(idx)
+	if n.Type == "router" {
+		label = "ether" + strconv.Itoa(idx+1)
+		guest = "ether" + strconv.Itoa(idx+1)
+	}
+	np := store.Port{
+		PortID: fmt.Sprintf("p%d", idx), Label: label, Kind: "ethernet", GuestIface: guest,
+		PCIAddr: fmt.Sprintf("0x%x", store.PCIBase(req.Slot)+countSlot), MAC: s.freshMAC(),
+		HostIf: fmt.Sprintf("tap-%s-p%d", shortUID(uid), idx), Slot: req.Slot,
+	}
+	n.Ports = append(n.Ports, np)
+	if err := s.Store.SaveNode(n); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.Emit("port_added", uid, fmt.Sprintf("%s menambah port %s (%s)", n.Name, np.Label, req.Slot))
+	writeJSON(w, 201, np)
+}
+
+type powerReq struct {
+	Action         string   `json:"action"` // start|shutdown|force_off
+	BypassTask     bool     `json:"bypass_task_rules,omitempty"`
+	BypassLock     bool     `json:"bypass_lock_rules,omitempty"`
+	UIDs           []string `json:"uids,omitempty"`
+}
+
+func (s *Server) exportBusy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.exportActive
+}
+
+// exportLockHeld reports whether an export freeze is in progress, using a
+// non-blocking probe of the export mutex through a counter in meta.
+func (s *Server) tryHoldExport() bool {
+	return s.exportMu.TryLock()
+}
+
+func (s *Server) handlePower(w http.ResponseWriter, r *http.Request) {
+	var req powerReq
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "body tidak valid")
+		return
+	}
+	uid := r.PathValue("uid")
+	if err := s.Power(uid, req.Action, true); err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	n, _ := s.Store.GetNode(uid)
+	writeJSON(w, 200, n)
+}
+
+func (s *Server) handleBatchPower(w http.ResponseWriter, r *http.Request) {
+	var req powerReq
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "body tidak valid")
+		return
+	}
+	results := []map[string]any{}
+	for _, uid := range req.UIDs {
+		err := s.Power(uid, req.Action, true)
+		res := map[string]any{"uid": uid, "ok": err == nil}
+		if err != nil {
+			res["error"] = err.Error()
+		}
+		results = append(results, res)
+	}
+	writeJSON(w, 200, map[string]any{"results": results})
+}
+
+// Power executes a lifecycle action. manual=true resets the auto-restart
+// counter (user clicking Start).
+func (s *Server) Power(uid, action string, manual bool) error {
+	lock := s.nodeLock(uid)
+	if !lock.TryLock() {
+		return fmt.Errorf("node sedang menjalankan operasi lain (task lock)")
+	}
+	defer lock.Unlock()
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		return fmt.Errorf("node tidak ditemukan")
+	}
+	ctx := context.Background()
+	switch action {
+	case "start":
+		if manual {
+			n.RestartAttempts = 0
+		}
+		n.DesiredPower = "on"
+		_ = s.Store.SaveNode(n)
+		return s.startNodeLocked(ctx, n, manual)
+	case "shutdown":
+		n.DesiredPower = "off"
+		s.mu.Lock()
+		s.stopping[uid] = true
+		s.mu.Unlock()
+		_ = s.Store.SaveNode(n)
+		return s.stopNodeLocked(ctx, n, false)
+	case "force_off":
+		n.DesiredPower = "off"
+		s.mu.Lock()
+		s.stopping[uid] = true
+		s.mu.Unlock()
+		_ = s.Store.SaveNode(n)
+		return s.stopNodeLocked(ctx, n, true)
+	default:
+		return fmt.Errorf("aksi tidak dikenal: %s", action)
+	}
+}
+
+func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool) error {
+	if store.IsPassive(n) {
+		n.Power = "on"
+		n.ObservedState = "running"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_running", n.UID, n.Name+" (pasif) aktif")
+		return nil
+	}
+	if store.IsBridgeSwitch(n) {
+		br := network.BridgeNameForLink(shortUID(n.UID))
+		if err := network.EnsureBridge(ctx, br); err != nil {
+			n.ObservedState = "error"
+			_ = s.Store.SaveNode(n)
+			return err
+		}
+		for _, p := range n.Ports {
+			_ = network.EnsureTap(ctx, p.HostIf)
+			_ = network.BridgeAdd(ctx, br, p.HostIf)
+		}
+		n.ObservedState = "running"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_running", n.UID, n.Name+" bridge aktif")
+		return nil
+	}
+	n.ObservedState = "starting"
+	_ = s.Store.SaveNode(n)
+	if err := s.ensureNetworking(ctx, n); err != nil {
+		n.ObservedState = "error"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_error", n.UID, n.Name+": "+err.Error())
+		return err
+	}
+	configDrive := ""
+	iso := filepath.Join(s.DataDir, "nodes", n.UID, "configdrive-src", "configdrive.iso")
+	if _, err := os.Stat(iso); err == nil {
+		configDrive = iso
+	}
+	if err := s.Runner.Start(ctx, n, configDrive); err != nil {
+		n.ObservedState = "error"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_error", n.UID, n.Name+": "+err.Error())
+		return err
+	}
+	n.PID = s.Runner.PID(n.UID)
+	n.ObservedState = "running"
+	_ = s.Store.SaveNode(n)
+	s.Emit("node_running", n.UID, n.Name+" berjalan (pid "+strconv.Itoa(n.PID)+")")
+	return nil
+}
+
+func (s *Server) stopNodeLocked(ctx context.Context, n *store.Node, force bool) error {
+	defer func() {
+		s.mu.Lock()
+		delete(s.stopping, n.UID)
+		s.mu.Unlock()
+	}()
+	if store.IsPassive(n) {
+		n.Power = "off"
+		n.ObservedState = "stopped"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_stopped", n.UID, n.Name+" (pasif) mati")
+		return nil
+	}
+	if store.IsBridgeSwitch(n) {
+		_ = network.SetLinkUp(ctx, network.BridgeNameForLink(shortUID(n.UID)), false)
+		n.ObservedState = "stopped"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_stopped", n.UID, n.Name+" bridge mati")
+		return nil
+	}
+	n.ObservedState = "stopping"
+	_ = s.Store.SaveNode(n)
+	var err error
+	if force {
+		err = s.Runner.ForceQuit(n.UID)
+	} else {
+		err = s.Runner.PowerDown(n.UID, 30*time.Second)
+		if err != nil {
+			_ = s.Runner.ForceQuit(n.UID)
+		}
+	}
+	n.PID = 0
+	n.ObservedState = "stopped"
+	_ = s.Store.SaveNode(n)
+	s.Emit("node_stopped", n.UID, n.Name+" berhenti")
+	return err
+}
+
+// ensureNetworking creates taps + per-link bridges for a VM node's ports.
+func (s *Server) ensureNetworking(ctx context.Context, n *store.Node) error {
+	links, _ := s.Store.Links()
+	linkByPort := map[string]store.Link{}
+	for _, l := range links {
+		if l.Source.NodeID == n.UID {
+			linkByPort[l.Source.PortID] = l
+		}
+		if l.Target.NodeID == n.UID {
+			linkByPort[l.Target.PortID] = l
+		}
+	}
+	for _, p := range n.Ports {
+		if p.HostIf == "" {
+			continue
+		}
+		if err := network.EnsureTap(ctx, p.HostIf); err != nil {
+			return err
+		}
+		l, linked := linkByPort[p.PortID]
+		if !linked {
+			continue
+		}
+		br, err := s.bridgeForLink(ctx, l, n.UID, p.PortID)
+		if err != nil {
+			return err
+		}
+		if br != "" {
+			if err := network.BridgeAdd(ctx, br, p.HostIf); err != nil {
+				return err
+			}
+			_ = network.ApplyImpairment(ctx, p.HostIf, mediaRate(l), l.Media.DelayMs, effectiveLoss(l), 0)
+		}
+	}
+	return nil
+}
+
+func mediaRate(l store.Link) int {
+	if l.Media.RateMbps > 0 {
+		return l.Media.RateMbps
+	}
+	return 0
+}
+
+// effectiveLoss maps attenuation margin to packet loss: margin <=0 => LOS
+// handled by flapper; small positive margin yields proportional loss.
+func effectiveLoss(l store.Link) float64 {
+	if l.Media.LossPct > 0 {
+		return l.Media.LossPct
+	}
+	margin := l.Media.RxDbmMargin()
+	switch {
+	case margin < 0:
+		return 100
+	case margin < 1:
+		return 25
+	case margin < 3:
+		return 5
+	default:
+		return 0
+	}
+}
+
+// bridgeForLink returns the host bridge a tap should join for this link end:
+// the unmanaged-switch bridge if the *other* end is a bridge switch,
+// otherwise the per-link PtP bridge. Creates the bridge (and the switch
+// bridge) if needed.
+func (s *Server) bridgeForLink(ctx context.Context, l store.Link, thisUID, thisPort string) (string, error) {
+	otherUID := l.Target.NodeID
+	if l.Target.NodeID == thisUID {
+		otherUID = l.Source.NodeID
+	}
+	other, err := s.Store.GetNode(otherUID)
+	if err == nil && store.IsBridgeSwitch(other) {
+		br := network.BridgeNameForLink(shortUID(otherUID))
+		if err := network.EnsureBridge(ctx, br); err != nil {
+			return "", err
+		}
+		return br, nil
+	}
+	br := network.BridgeNameForLink(l.ID)
+	if err := network.EnsureBridge(ctx, br); err != nil {
+		return "", err
+	}
+	return br, nil
+}
+
+func randHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// Reconcile adopts still-running QEMUs after a backend restart and retries
+// desired-on nodes at most twice; manual Start resets the counter.
+func (s *Server) Reconcile(ctx context.Context) {
+	nodes, _ := s.Store.Nodes()
+	for i := range nodes {
+		n := nodes[i]
+		if !store.IsVM(&n) {
+			continue
+		}
+		if pid := s.Runner.PID(n.UID); pid > 0 {
+			n.PID = pid
+			n.ObservedState = "running"
+			_ = s.Store.SaveNode(&n)
+			s.Emit("reconciled", n.UID, n.Name+" diadopsi berjalan (backend pulih, QEMU tetap hidup)")
+			continue
+		}
+		if n.DesiredPower != "on" {
+			n.ObservedState = "stopped"
+			_ = s.Store.SaveNode(&n)
+			continue
+		}
+		if n.RestartAttempts >= 2 {
+			n.ObservedState = "crashed"
+			_ = s.Store.SaveNode(&n)
+			s.Emit("node_crashed", n.UID, n.Name+" gagal hidup setelah 2× percobaan otomatis; tekan Start manual setelah memperbaiki konfigurasi")
+			continue
+		}
+		n.RestartAttempts++
+		_ = s.Store.SaveNode(&n)
+		lock := s.nodeLock(n.UID)
+		if lock.TryLock() {
+			err := s.startNodeLocked(ctx, &n, false)
+			lock.Unlock()
+			if err != nil {
+				s.Emit("auto_restart_failed", n.UID, fmt.Sprintf("%s percobaan otomatis %d gagal: %v", n.Name, n.RestartAttempts, err))
+			}
+		}
+	}
+}
+
+// StartMonitors runs the telemetry sampler + crash watcher.
+func (s *Server) StartMonitors(ctx context.Context) {
+	go func() {
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.sampleOnce(ctx)
+			}
+		}
+	}()
+}
+
+func (s *Server) sampleOnce(ctx context.Context) {
+	nodes, _ := s.Store.Nodes()
+	for i := range nodes {
+		n := nodes[i]
+		if !store.IsVM(&n) {
+			continue
+		}
+		if n.ObservedState == "running" {
+			if !s.Runner.Alive(n.UID) {
+				s.mu.Lock()
+				intentional := s.stopping[n.UID]
+				s.mu.Unlock()
+				if !intentional {
+					n.ObservedState = "crashed"
+					n.PID = 0
+					_ = s.Store.SaveNode(&n)
+					s.Emit("node_crashed", n.UID, n.Name+" berhenti tak terduga (QEMU mati)")
+					// auto-restart at most 2x (manual Start resets the counter)
+					if n.DesiredPower == "on" && n.RestartAttempts < 2 {
+						n.RestartAttempts++
+						_ = s.Store.SaveNode(&n)
+						go func(nn store.Node) {
+							lock := s.nodeLock(nn.UID)
+							if lock.TryLock() {
+								defer lock.Unlock()
+								_ = s.startNodeLocked(ctx, &nn, false)
+							}
+						}(n)
+					}
+				}
+				continue
+			}
+			tel := s.Runner.SampleTelemetry(&n, func(iface string) (uint64, uint64) {
+				return network.TapStats(ctx, iface)
+			})
+			b, _ := json.Marshal(map[string]any{"type": "telemetry", "uid": n.UID, "telemetry": tel})
+			s.Hub.Broadcast(b)
+		}
+	}
+	// link states: recompute degraded/los/flapping
+	links, _ := s.Store.Links()
+	for _, l := range links {
+		st := "down"
+		srcN, err1 := s.Store.GetNode(l.Source.NodeID)
+		dstN, err2 := s.Store.GetNode(l.Target.NodeID)
+		if err1 == nil && err2 == nil {
+			srcOn := nodeEffectivelyOn(srcN)
+			dstOn := nodeEffectivelyOn(dstN)
+			if srcOn && dstOn {
+				margin := l.Media.RxDbmMargin()
+				switch {
+				case l.Media.Flapping || margin < 0:
+					st = "flapping"
+				case margin < 3 || l.Media.LossPct > 0:
+					st = "degraded"
+				default:
+					st = "up"
+				}
+			}
+			// passive power off forces down
+			if (store.IsPassive(srcN) && srcN.Power == "off") || (store.IsPassive(dstN) && dstN.Power == "off") {
+				st = "down"
+			}
+		}
+		if st != l.State {
+			l.State = st
+			_ = s.Store.SaveLink(&l)
+			s.Emit("link_state", l.Source.NodeID, fmt.Sprintf("link %s → %s", l.ID, st))
+			b, _ := json.Marshal(map[string]any{"type": "link", "link": l})
+			s.Hub.Broadcast(b)
+			s.syncFlapper(l)
+		}
+	}
+}
+
+func nodeEffectivelyOn(n *store.Node) bool {
+	if store.IsPassive(n) {
+		return n.Power != "off"
+	}
+	return n.ObservedState == "running"
+}
+
+func (s *Server) syncFlapper(l store.Link) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c, ok := s.flapCancel[l.ID]; ok {
+		c()
+		delete(s.flapCancel, l.ID)
+	}
+	if l.State != "flapping" && l.State != "los" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.flapCancel[l.ID] = cancel
+	br := network.BridgeNameForLink(l.ID)
+	go network.Flapper(br, 700*time.Millisecond, ctx.Done(), func(up bool) {
+		s.Emit("link_flap", l.Source.NodeID, fmt.Sprintf("link %s %s (flapping)", l.ID, map[bool]string{true: "up", false: "down"}[up]))
+	})
+}
+
+// --- WebSocket ---
+
+func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	ch := s.Hub.Subscribe()
+	defer s.Hub.Unsubscribe(ch)
+	// initial snapshot
+	if doc, err := s.Store.WorkspaceDoc(s.Store.Meta("workspace_name")); err == nil {
+		b, _ := json.Marshal(map[string]any{"type": "snapshot", "workspace": doc})
+		_ = c.Write(r.Context(), websocket.MessageText, b)
+	}
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case b := <-ch:
+			if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func (s *Server) handleWSTTY(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	if _, err := s.Store.GetNode(uid); err != nil {
+		writeErr(w, 404, "node tidak ditemukan")
+		return
+	}
+	serialPath := s.Runner.SerialPath(uid)
+	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	conn, err := net.DialTimeout("unix", serialPath, 3*time.Second)
+	if err != nil {
+		writeErr(w, 502, "serial socket tidak tersedia: "+err.Error())
+		return
+	}
+	defer conn.Close()
+	ctx := r.Context()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := conn.Read(buf)
+			if err != nil {
+				return
+			}
+			if err := c.Write(ctx, websocket.MessageBinary, buf[:n]); err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			return
+		}
+		_, _ = conn.Write(data)
+	}
+}
+
+var _ = strings.TrimSpace

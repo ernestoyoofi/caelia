@@ -1,0 +1,52 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+@import "@xyflow/react/dist/style.css";
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  background: #eeeeee;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: #111111;
+}
+
+.react-flow__background { background: #eeeeee; }
+
+.caelia-node {
+  width: 232px;
+  background: #ffffff;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(16, 16, 20, 0.06), 0 8px 24px rgba(16, 16, 20, 0.05);
+  border: 1px solid rgba(17, 17, 17, 0.04);
+  overflow: visible;
+  user-select: none;
+}
+.caelia-node.selected { outline: 1.5px solid #111111; outline-offset: 0; }
+.caelia-node .row {
+  display: flex; justify-content: space-between; align-items: center;
+  background: #f4f4f4; border-radius: 8px; padding: 4px 8px; margin-top: 4px;
+  font-size: 11px; line-height: 1.35;
+}
+.caelia-node .row .k { color: #8a8a8a; }
+.caelia-node .row .v { color: #111111; font-weight: 500; text-align: right; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+.handle-dot {
+  width: 11px !important; height: 11px !important;
+  border-radius: 9999px !important;
+  border: 1.5px solid #111111 !important;
+  background: #ffffff !important;
+  transition: transform .12s ease;
+}
+.handle-dot.connected { background: #111111 !important; }
+.handle-dot:hover { transform: scale(1.25); }
+
+.rack-node {
+  border-radius: 16px;
+  border: 1.5px dashed rgba(17,17,17,.28);
+  background: rgba(255,255,255,.45);
+}
+.shape-node { border-radius: 8px; }
+
+.scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: #d4d4d4; border-radius: 3px; }

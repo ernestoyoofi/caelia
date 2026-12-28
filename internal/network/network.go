@@ -1,0 +1,150 @@
+// Package network manages the host data plane via iproute2 (`ip`/`tc`):
+// taps, per-link PtP bridges, unmanaged-switch bridges, tc tbf/netem
+// impairment, and the flapping worker. Commands run through os/exec so the
+// binary has no cgo/netlink dependency; failures surface as events/logs.
+package network
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+func run(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, "ip", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ip %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func runTC(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, "tc", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("tc %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func EnsureTap(ctx context.Context, name string) error {
+	if err := run(ctx, "tuntap", "add", "dev", name, "mode", "tap"); err != nil {
+		// already exists -> fine
+		if !strings.Contains(err.Error(), "File exists") {
+			return err
+		}
+	}
+	return run(ctx, "link", "set", name, "up")
+}
+
+func EnsureBridge(ctx context.Context, name string) error {
+	if err := run(ctx, "link", "add", "name", name, "type", "bridge"); err != nil {
+		if !strings.Contains(err.Error(), "File exists") {
+			return err
+		}
+	}
+	return run(ctx, "link", "set", name, "up")
+}
+
+func BridgeAdd(ctx context.Context, bridge, dev string) error {
+	return run(ctx, "link", "set", dev, "master", bridge)
+}
+
+func SetLinkUp(ctx context.Context, name string, up bool) error {
+	state := "down"
+	if up {
+		state = "up"
+	}
+	return run(ctx, "link", "set", name, state)
+}
+
+func DeleteLink(ctx context.Context, name string) error {
+	_ = run(ctx, "link", "set", name, "down")
+	return run(ctx, "link", "del", name)
+}
+
+// ApplyImpairment sets rate/delay/loss on a host interface (tap side).
+// With only a rate it uses tbf; with delay/loss it uses netem (which also
+// accepts rate). MTU clamping is applied when mtu > 0.
+func ApplyImpairment(ctx context.Context, iface string, rateMbps, delayMs int, lossPct float64, mtu int) error {
+	_ = runTC(ctx, "qdisc", "del", "dev", iface, "root")
+	if mtu > 0 {
+		_ = run(ctx, "link", "set", "dev", iface, "mtu", strconv.Itoa(mtu))
+	}
+	if rateMbps <= 0 && delayMs <= 0 && lossPct <= 0 {
+		return nil
+	}
+	if delayMs > 0 || lossPct > 0 {
+		args := []string{"qdisc", "add", "dev", iface, "root", "netem"}
+		if delayMs > 0 {
+			args = append(args, "delay", strconv.Itoa(delayMs)+"ms")
+		}
+		if lossPct > 0 {
+			args = append(args, "loss", strconv.FormatFloat(lossPct, 'f', -1, 64)+"%")
+		}
+		if rateMbps > 0 {
+			args = append(args, "rate", strconv.Itoa(rateMbps)+"mbit")
+		}
+		return runTC(ctx, args...)
+	}
+	return runTC(ctx, "qdisc", "add", "dev", iface, "root", "tbf",
+		"rate", strconv.Itoa(rateMbps)+"mbit", "burst", "32kbit", "latency", "400ms")
+}
+
+// TapStats returns rx/tx bytes for a host interface (0,0 on failure).
+func TapStats(ctx context.Context, iface string) (rx, tx uint64) {
+	cmd := exec.CommandContext(ctx, "ip", "-s", "link", "show", iface)
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0
+	}
+	lines := strings.Split(string(out), "\n")
+	for i, ln := range lines {
+		ln = strings.TrimSpace(ln)
+		if strings.HasPrefix(ln, "RX:") && i+1 < len(lines) {
+			f := strings.Fields(lines[i+1])
+			if len(f) >= 1 {
+				rx, _ = strconv.ParseUint(f[0], 10, 64)
+			}
+		}
+		if strings.HasPrefix(ln, "TX:") && i+1 < len(lines) {
+			f := strings.Fields(lines[i+1])
+			if len(f) >= 1 {
+				tx, _ = strconv.ParseUint(f[0], 10, 64)
+			}
+		}
+	}
+	return rx, tx
+}
+
+// Flapper toggles iface up/down until done is closed. onToggle reports state.
+func Flapper(iface string, interval time.Duration, done <-chan struct{}, onToggle func(up bool)) {
+	up := true
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+			up = !up
+			_ = SetLinkUp(context.Background(), iface, up)
+			if onToggle != nil {
+				onToggle(up)
+			}
+		}
+	}
+}
+
+// BridgeNameForLink is the deterministic host bridge for a PtP cable /
+// unmanaged-switch segment.
+func BridgeNameForLink(id string) string {
+	if len(id) > 10 {
+		id = id[:10]
+	}
+	return "br-" + id
+}

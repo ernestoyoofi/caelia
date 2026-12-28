@@ -1,0 +1,25 @@
+# Go
+/bin/
+/caelia-*
+*.test
+*.out
+
+# Frontend (Bun)
+web/node_modules/
+web/dist/
+
+# Runtime data
+data/
+*.qcow2
+*.img
+*.iso
+
+# Secrets
+.env
+*.open.caeliaboard
+*.key.caeliaboard
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,463 @@
+// Package qemu builds and supervises one qemu-system-x86_64 process per VM
+// node: deterministic PCI slots/MACs (via -netdev tap + -device), qcow2
+// overlays on read-only base images, QMP over a Unix socket, and a serial
+// Unix socket bridged to WebSocket TTY. QEMU is spawned detached (-daemonize
+// equivalent via pidfile) so it keeps running if the backend dies; the
+// reconciler re-adopts it through the QMP socket on startup.
+package qemu
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ernestoyoofi/caelia/internal/store"
+)
+
+type Runner struct {
+	DataDir     string
+	BaseDir     string
+	RuntimeDir  string // QMP + serial sockets + pidfiles
+	QemuBinary  string
+	OnEvent     func(kind, nodeUID, msg string)
+	OnTelemetry func(nodeUID string, tel Telemetry)
+}
+
+type Telemetry struct {
+	CPUPercent float64 `json:"cpu_percent"`
+	RAMMB      uint64  `json:"ram_mb"`
+	RxBytes    uint64  `json:"rx_bytes"`
+	TxBytes    uint64  `json:"tx_bytes"`
+	GuestAgent bool    `json:"guest_agent"`
+	UptimeSec  int64   `json:"uptime_sec"`
+}
+
+func (r *Runner) log(kind, uid, msg string) {
+	if r.OnEvent != nil {
+		r.OnEvent(kind, uid, msg)
+	}
+}
+
+// cpuModel picks "host" under KVM and a portable model under TCG fallback
+// (the "host" model requires KVM/HVF and aborts otherwise).
+func cpuModel() string {
+	if _, err := os.Stat("/dev/kvm"); err == nil {
+		return "host"
+	}
+	return "qemu64"
+}
+
+func (r *Runner) socketDir(uid string) string {
+	d := filepath.Join(r.RuntimeDir, uid)
+	_ = os.MkdirAll(d, 0o700)
+	return d
+}
+func (r *Runner) QMPPath(uid string) string    { return filepath.Join(r.socketDir(uid), "qmp.sock") }
+func (r *Runner) SerialPath(uid string) string { return filepath.Join(r.socketDir(uid), "serial.sock") }
+func (r *Runner) AgentPath(uid string) string  { return filepath.Join(r.socketDir(uid), "agent.sock") }
+func (r *Runner) PIDPath(uid string) string    { return filepath.Join(r.socketDir(uid), "qemu.pid") }
+func (r *Runner) OverlayPath(uid string) string {
+	return filepath.Join(r.DataDir, "nodes", uid, "disk0.qcow2")
+}
+
+func (r *Runner) EnsureOverlay(n *store.Node) error {
+	ov := r.OverlayPath(n.UID)
+	if _, err := os.Stat(ov); err == nil {
+		return nil
+	}
+	if n.Image == "" {
+		return fmt.Errorf("node %s has no base image", n.UID)
+	}
+	base := filepath.Join(r.BaseDir, n.Image)
+	if _, err := os.Stat(base); err != nil {
+		return fmt.Errorf("base image not found: %s", base)
+	}
+	_ = os.MkdirAll(filepath.Dir(ov), 0o755)
+	cmd := exec.Command("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", base, ov)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("qemu-img create: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (r *Runner) ResetDisk(n *store.Node) error {
+	ov := r.OverlayPath(n.UID)
+	_ = os.Remove(ov)
+	return r.EnsureOverlay(n)
+}
+
+// BuildArgs constructs the qemu-system-x86_64 command line. Ethernet area
+// (-netdev/-device for NICs, MACs, PCI slots) is owned by Caelia; user
+// custom options may not redefine it (enforced by ValidateCustomOpts).
+func (r *Runner) BuildArgs(n *store.Node, configDrive string) ([]string, error) {
+	args := []string{
+		"-name", "caelia-" + n.UID,
+		"-machine", n.Machine + ",accel=kvm:tcg",
+		"-cpu", cpuModel(),
+		"-m", strconv.Itoa(n.RAMMB),
+		"-smp", strconv.Itoa(max(1, n.CPU)),
+		"-display", "none",
+		"-monitor", "none",
+	}
+	if n.Firmware == "uefi" {
+		args = append(args, "-drive", "if=pflash,format=raw,readonly=on,file="+filepath.Join(r.BaseDir, "OVMF_CODE.fd"))
+		args = append(args, "-drive", "if=pflash,format=raw,file="+filepath.Join(r.RuntimeDir, n.UID, "OVMF_VARS.fd"))
+	}
+	args = append(args,
+		"-drive", "file="+r.OverlayPath(n.UID)+",if=virtio,format=qcow2",
+		"-qmp", "unix:"+r.QMPPath(n.UID)+",server=on,wait=off",
+		"-serial", "unix:"+r.SerialPath(n.UID)+",server=on,wait=off",
+		"-chardev", "socket,id=agent,path="+r.AgentPath(n.UID)+",server=on,wait=off",
+		"-device", "virtio-serial-pci,id=virtio-serial0",
+		"-device", "virtserialport,bus=virtio-serial0.0,chardev=agent,id=channel0,name=org.qemu.guest_agent.0",
+		"-pidfile", r.PIDPath(n.UID),
+		"-daemonize",
+	)
+	if configDrive != "" {
+		args = append(args, "-drive", "file="+configDrive+",if=ide,format=raw,readonly=on")
+	}
+	for i, p := range n.Ports {
+		id := fmt.Sprintf("net%d", i)
+		args = append(args, "-netdev", "tap,id="+id+",ifname="+p.HostIf+",script=no,downscript=no")
+		args = append(args, "-device", fmt.Sprintf("%s,netdev=%s,mac=%s,id=%s,bus=pci.0,addr=%s",
+			n.NICModel, id, p.MAC, "nic"+p.PortID, p.PCIAddr))
+	}
+	if n.CustomQemuOpts != "" {
+		extra, err := SplitArgs(n.CustomQemuOpts)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, extra...)
+	}
+	return args, nil
+}
+
+// ValidateCustomOpts rejects user options that would redefine the Caelia-owned
+// ethernet area (for non-custom nodes). Custom nodes may define ethernet
+// manually.
+func ValidateCustomOpts(opts string, isCustom bool) error {
+	if isCustom || strings.TrimSpace(opts) == "" {
+		return nil
+	}
+	fields := strings.Fields(opts)
+	for i, f := range fields {
+		switch f {
+		case "-netdev", "-nic":
+			return fmt.Errorf("argumen %s tidak boleh diatur manual untuk node non-custom (area ethernet dikelola Caelia)", f)
+		case "-device":
+			if i+1 < len(fields) {
+				v := fields[i+1]
+				if strings.Contains(v, "virtio-net") || strings.Contains(v, "e1000") || strings.Contains(v, "rtl8139") {
+					return fmt.Errorf("argumen -device NIC tidak boleh diatur manual untuk node non-custom")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// SplitArgs splits a shell-like option string honoring single/double quotes.
+func SplitArgs(s string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	var quote rune
+	esc := false
+	for _, c := range s {
+		switch {
+		case esc:
+			cur.WriteRune(c)
+			esc = false
+		case c == '\\':
+			esc = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(c)
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ' ' || c == '\t':
+			if cur.Len() > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(c)
+		}
+	}
+	if cur.Len() > 0 {
+		out = append(out, cur.String())
+	}
+	return out, nil
+}
+
+func (r *Runner) Start(ctx context.Context, n *store.Node, configDrive string) error {
+	if err := r.EnsureOverlay(n); err != nil {
+		return err
+	}
+	bin := r.QemuBinary
+	if bin == "" {
+		bin = "qemu-system-x86_64"
+	}
+	args, err := r.BuildArgs(n, configDrive)
+	if err != nil {
+		return err
+	}
+	// UEFI vars copy (once)
+	if n.Firmware == "uefi" {
+		vars := filepath.Join(r.RuntimeDir, n.UID, "OVMF_VARS.fd")
+		if _, err := os.Stat(vars); os.IsNotExist(err) {
+			src := filepath.Join(r.BaseDir, "OVMF_VARS.fd")
+			b, err := os.ReadFile(src)
+			if err != nil {
+				return fmt.Errorf("OVMF_VARS.fd tidak ditemukan di base-images: %w", err)
+			}
+			_ = os.MkdirAll(filepath.Dir(vars), 0o700)
+			_ = os.WriteFile(vars, b, 0o600)
+		}
+	}
+	cmd := exec.CommandContext(ctx, bin, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("qemu start: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	// wait briefly for pidfile + QMP
+	for i := 0; i < 20; i++ {
+		if pid := r.PID(n.UID); pid > 0 {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("qemu started but pidfile did not appear")
+}
+
+func (r *Runner) PID(uid string) int {
+	b, err := os.ReadFile(r.PIDPath(uid))
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	if pid > 0 {
+		if p, err := os.FindProcess(pid); err == nil {
+			if p.Signal(syscall.Signal(0)) == nil {
+				return pid
+			}
+		}
+	}
+	return 0
+}
+
+func (r *Runner) Alive(uid string) bool { return r.PID(uid) > 0 }
+
+// StartTime returns process start (unix seconds, best-effort via /proc).
+func (r *Runner) StartTime(uid string) int64 {
+	pid := r.PID(uid)
+	if pid == 0 {
+		return 0
+	}
+	st, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
+	if err != nil {
+		return 0
+	}
+	return st.ModTime().Unix()
+}
+
+// --- QMP ---
+
+type qmpClient struct {
+	conn net.Conn
+	r    *bufio.Reader
+	w    *bufio.Writer
+}
+
+func (r *Runner) qmp(uid string) (*qmpClient, error) {
+	conn, err := net.DialTimeout("unix", r.QMPPath(uid), 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	c := &qmpClient{conn: conn, r: bufio.NewReader(conn), w: bufio.NewWriter(conn)}
+	// greeting
+	if _, err := c.recv(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if _, err := c.call("qmp_capabilities", nil); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *qmpClient) recv() (map[string]any, error) {
+	line, err := c.r.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	return m, json.Unmarshal(line, &m)
+}
+
+func (c *qmpClient) call(cmd string, args map[string]any) (map[string]any, error) {
+	req := map[string]any{"execute": cmd}
+	if args != nil {
+		req["arguments"] = args
+	}
+	b, _ := json.Marshal(req)
+	_ = c.conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.w.Write(append(b, '\n')); err != nil {
+		return nil, err
+	}
+	if err := c.w.Flush(); err != nil {
+		return nil, err
+	}
+	for {
+		m, err := c.recv()
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := m["event"]; ok {
+			continue // async event, keep reading the response
+		}
+		if e, ok := m["error"]; ok {
+			return nil, fmt.Errorf("qmp %s: %v", cmd, e)
+		}
+		return m, nil
+	}
+}
+
+func (r *Runner) QMPStatus(uid string) (string, bool) {
+	c, err := r.qmp(uid)
+	if err != nil {
+		return "", false
+	}
+	defer c.conn.Close()
+	resp, err := c.call("query-status", nil)
+	if err != nil {
+		return "", false
+	}
+	if ret, ok := resp["return"].(map[string]any); ok {
+		if s, ok := ret["status"].(string); ok {
+			return s, true
+		}
+	}
+	return "", false
+}
+
+func (r *Runner) QMPSend(uid, cmd string) error {
+	c, err := r.qmp(uid)
+	if err != nil {
+		return err
+	}
+	defer c.conn.Close()
+	_, err = c.call(cmd, nil)
+	return err
+}
+
+// PowerDown requests graceful ACPI shutdown and waits up to timeout.
+func (r *Runner) PowerDown(uid string, timeout time.Duration) error {
+	_ = r.QMPSend(uid, "system_powerdown")
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !r.Alive(uid) {
+			return nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return fmt.Errorf("guest did not power down within %s", timeout)
+}
+
+func (r *Runner) ForceQuit(uid string) error {
+	_ = r.QMPSend(uid, "quit")
+	if pid := r.PID(uid); pid > 0 {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+	}
+	return nil
+}
+
+func (r *Runner) Freeze(uid string) error   { return r.QMPSend(uid, "stop") }
+func (r *Runner) Unfreeze(uid string) error { return r.QMPSend(uid, "cont") }
+
+// GuestAgentPing probes qemu-ga over its unix socket (best-effort detection).
+func (r *Runner) GuestAgentPing(uid string) bool {
+	conn, err := net.DialTimeout("unix", r.AgentPath(uid), 500*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(1500 * time.Millisecond))
+	req := map[string]any{"execute": "guest-ping"}
+	b, _ := json.Marshal(req)
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return false
+	}
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil || n == 0 {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(buf[:n], &m) != nil {
+		return false
+	}
+	_, ok := m["return"]
+	return ok
+}
+
+// SampleTelemetry gathers host-side telemetry for a running VM.
+func (r *Runner) SampleTelemetry(n *store.Node, sampleNet func(iface string) (rx, tx uint64)) Telemetry {
+	tel := Telemetry{GuestAgent: r.GuestAgentPing(n.UID)}
+	pid := r.PID(n.UID)
+	if pid > 0 {
+		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+			f := strings.Fields(string(b))
+			// utime(13) stime(14) in clock ticks (field index 13/14 zero-based 13,14)
+			if len(f) > 14 {
+				ut, _ := strconv.ParseUint(f[13], 10, 64)
+				st, _ := strconv.ParseUint(f[14], 10, 64)
+				_ = ut
+				_ = st
+				// CPU% computed by caller diffing samples; store raw sum in RAMMB placeholder not used.
+			}
+		}
+		if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+			for _, ln := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(ln, "VmRSS:") {
+					f := strings.Fields(ln)
+					if len(f) >= 2 {
+						kb, _ := strconv.ParseUint(f[1], 10, 64)
+						tel.RAMMB = kb / 1024
+					}
+				}
+			}
+		}
+		tel.UptimeSec = time.Now().Unix() - r.StartTime(n.UID)
+	}
+	if sampleNet != nil {
+		for _, p := range n.Ports {
+			rx, tx := sampleNet(p.HostIf)
+			tel.RxBytes += rx
+			tel.TxBytes += tx
+		}
+	}
+	return tel
+}
+
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
