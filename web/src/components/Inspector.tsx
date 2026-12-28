@@ -140,6 +140,9 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const deleteBlocked = on || node.observed_state === "paused" || node.observed_state === "starting";
   const tel = telemetry[node.uid];
   const points = history[node.uid] ?? [];
+  // Charts turn gray whenever the machine is off (powered off from the
+  // guest console, shut down from the UI, or never started yet).
+  const chartOff = node.observed_state !== "running" && node.observed_state !== "paused";
   const last = points[points.length - 1];
   const linkedPort = (pid: string) =>
     ws?.links.find((l) => (l.source.node_id === node.uid && l.source.port_id === pid) || (l.target.node_id === node.uid && l.target.port_id === pid));
@@ -252,9 +255,10 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
             <>
               <SectionTitle>Metrics (last 5 minutes)</SectionTitle>
               <div className="space-y-2">
-                <MetricChart title="CPU" unit="%" points={points} pick={(p) => p.cpu} color="#2563eb" lastText={last ? last.cpu.toFixed(1) : "-"} />
-                <MetricChart title="Memory" unit="MB" points={points} pick={(p) => p.ram} color="#7c3aed" lastText={last ? String(Math.round(last.ram)) : "-"} />
-                <MetricChart title="Network RX + TX" unit="/s" points={points} pick={(p) => p.rxRate + p.txRate} color="#1a7f37" lastText={last ? fmtRate(last.rxRate + last.txRate) : "-"} />
+                <MetricChart title="CPU" unit="%" points={points} pick={(p) => p.cpu} color={chartOff ? "#9ca3af" : "#2563eb"} lastText={last ? last.cpu.toFixed(1) : "-"} />
+                <MetricChart title="Memory" unit="MB" points={points} pick={(p) => p.ram} color={chartOff ? "#9ca3af" : "#7c3aed"} lastText={last ? String(Math.round(last.ram)) : "-"} />
+                <MetricChart title="Network RX (all ports)" unit="/s" points={points} pick={(p) => p.rxRate} color={chartOff ? "#9ca3af" : "#1a7f37"} lastText={last ? fmtRate(last.rxRate) : "-"} />
+                <MetricChart title="Network TX (all ports)" unit="/s" points={points} pick={(p) => p.txRate} color={chartOff ? "#9ca3af" : "#2563eb"} lastText={last ? fmtRate(last.txRate) : "-"} />
                 {tel ? (
                   <p className="text-[11px] text-neutral-400">
                     RX total {fmtBytes(tel.rx_bytes)} · TX total {fmtBytes(tel.tx_bytes)} · guest agent {tel.guest_agent ? "detected" : "not available (host metrics)"}

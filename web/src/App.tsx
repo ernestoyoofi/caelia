@@ -671,7 +671,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       </div>
 
       {ws?.host?.networking_mode === "socket" ? (
-        <div role="status" className="absolute left-3 top-14 z-30 max-w-[440px] rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-900 shadow-lg dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100">
+        <div role="status" className="absolute bottom-10 left-3 z-30 max-w-[440px] rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-amber-900 shadow-lg dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-100">
           <b>Fallback networking active.</b> This host has no usable tap device (/dev/net/tun), so QEMU socket/multicast networking is used instead.
           It works, but performance may be lower, and tc impairment, passive-media emulation, the WireGuard bridge, and NAT uplink are unavailable.
           For full speed, run the server where /dev/net/tun and NET_ADMIN are available.
