@@ -6,11 +6,43 @@ import CirclePause from "@gravity-ui/icons/CirclePause";
 import TrashBin from "@gravity-ui/icons/TrashBin";
 import Copy from "@gravity-ui/icons/Copy";
 import Xmark from "@gravity-ui/icons/Xmark";
+import Lock from "@gravity-ui/icons/Lock";
 import TerminalIcon from "@gravity-ui/icons/Terminal";
 import { api } from "../api";
 import { useStore, nodeByUid, linkById, type MetricPoint } from "../store";
 import { stateColor } from "./NodeCard";
 import type { Link } from "../types";
+
+function useSheetResize(initial = 420) {
+  const [width, setWidth] = useState(initial);
+  const startResize = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = width;
+    const move = (ev: PointerEvent) => {
+      const next = Math.min(680, Math.max(340, startW + (startX - ev.clientX)));
+      setWidth(next);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  return { width, startResize };
+}
+
+function ResizeHandle({ onDown }: { onDown: (e: React.PointerEvent) => void }) {
+  return (
+    <div
+      aria-hidden
+      title="Drag to resize"
+      onPointerDown={onDown}
+      className="absolute left-0 top-0 z-10 h-full w-2 cursor-col-resize touch-none hover:bg-neutral-900/10 dark:hover:bg-white/10"
+    />
+  );
+}
 
 function fmtBytes(n?: number): string {
   if (!n) return "0 B";
@@ -71,12 +103,18 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const toast = useStore((s) => s.toast);
   const telemetry = useStore((s) => s.telemetry);
   const history = useStore((s) => s.history);
+  const selectedUids = useStore((s) => s.selectedUids);
+  const sheet = useSheetResize();
   const [name, setName] = useState("");
   const [customOpts, setCustomOpts] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  if (!open) return null;
+  if (selectedUids.length > 1) {
+    return <SelectionPanel uids={selectedUids} onChanged={onChanged} />;
+  }
+  if (!open && selectedUids.length === 0) return null;
+  if (selectedUids.length === 1 && !open) return null;
   const link = selectedLinkId ? linkById(ws, selectedLinkId) : undefined;
   const node = selectedUid ? nodeByUid(ws, selectedUid) : undefined;
   const close = () => { selectNode(null); selectLink(null); };
@@ -129,9 +167,11 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
       animate={{ x: 0 }}
       exit={{ x: 440 }}
       transition={{ type: "spring", damping: 30, stiffness: 300 }}
-      className="fixed right-0 top-0 z-40 flex h-full w-[420px] max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+      style={{ width: sheet.width }}
+      className="fixed right-0 top-0 z-40 flex h-full max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
       aria-label={`Details for ${node.name}`}
     >
+      <ResizeHandle onDown={sheet.startResize} />
       <div className="scroll-thin overflow-y-auto">
         <div className="px-4 pb-3 pt-4">
           <div className="flex items-start gap-2">
@@ -154,7 +194,11 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                   onClick={async () => { await navigator.clipboard.writeText(node.uid); toast("UID copied", "success"); }}>
                   <Copy className="size-3.5" />
                 </button>
-                {node.locked ? <Chip size="sm" variant="soft">hw locked</Chip> : null}
+                {node.locked ? (
+                  <span className="inline-flex items-center gap-1 text-neutral-400" title="Hardware locked" aria-label="Hardware locked">
+                    <Lock className="size-3.5" aria-hidden />
+                  </span>
+                ) : null}
                 {node.type === "custom" ? <Chip size="sm" variant="soft" color="warning">custom / non-hw</Chip> : null}
               </div>
             </div>
@@ -372,6 +416,7 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
   const srcPort = src?.ports.find((p) => p.port_id === link.source.port_id);
   const dstPort = dst?.ports.find((p) => p.port_id === link.target.port_id);
   const [media, setMedia] = useState<Link["media"]>(link.media);
+  const sheet = useSheetResize();
   const rx = media.rx_dbm || (media.tx_dbm ? media.tx_dbm - media.loss_db : 0);
   const margin = rx - (media.rx_sensitivity_dbm || -24);
 
@@ -389,9 +434,11 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
       animate={{ x: 0 }}
       exit={{ x: 440 }}
       transition={{ type: "spring", damping: 30, stiffness: 300 }}
-      className="fixed right-0 top-0 z-40 flex h-full w-[420px] max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+      style={{ width: sheet.width }}
+      className="fixed right-0 top-0 z-40 flex h-full max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
       aria-label="Cable details"
     >
+      <ResizeHandle onDown={sheet.startResize} />
       <div className="scroll-thin overflow-y-auto px-4 py-4 text-[13px]">
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
@@ -469,5 +516,88 @@ function NumField({ label, value, onChange, step }: { label: string; value: numb
         onChange={(e) => onChange(parseFloat(e.target.value) || 0)}
       />
     </label>
+  );
+}
+
+
+function SelectionPanel({ uids, onChanged }: { uids: string[]; onChanged: () => Promise<void> }) {
+  const ws = useStore((s) => s.workspace);
+  const toast = useStore((s) => s.toast);
+  const setSelectedUids = useStore((s) => s.setSelectedUids);
+  const selectNode = useStore((s) => s.selectNode);
+  const sheet = useSheetResize();
+  const [rackName, setRackName] = useState("");
+  const nodeUids = uids.filter((id) => ws?.nodes.some((n) => n.uid === id));
+  const rackId = ws?.nodes.find((n) => n.uid === nodeUids[0])?.rack_id;
+  const rack = ws?.racks.find((r) => r.id === rackId);
+
+  const batch = async (action: string) => {
+    try {
+      const res: any = await api.batchPower(nodeUids, action);
+      const failed = (res?.results ?? []).filter((r: any) => !r.ok);
+      if (failed.length) toast(`${failed.length} of ${nodeUids.length} nodes failed (${action})`, "error");
+      else toast(`Batch ${action} applied to ${nodeUids.length} nodes`, "success");
+      await onChanged();
+    } catch (e: any) { toast(e.message, "error"); }
+  };
+
+  const close = () => { setSelectedUids([]); selectNode(null); };
+
+  return (
+    <motion.aside
+      initial={{ x: 440 }} animate={{ x: 0 }} exit={{ x: 440 }}
+      transition={{ type: "spring", damping: 30, stiffness: 300 }}
+      style={{ width: sheet.width }}
+      className="fixed right-0 top-0 z-40 flex h-full max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+      aria-label="Selection actions"
+    >
+      <ResizeHandle onDown={sheet.startResize} />
+      <div className="scroll-thin overflow-y-auto px-4 py-4">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-semibold tracking-tight">As selection ({nodeUids.length})</h2>
+            <p className="mt-0.5 text-[12px] text-neutral-400">
+              {nodeUids.map((id) => ws?.nodes.find((n) => n.uid === id)?.name).filter(Boolean).join(", ")}
+            </p>
+          </div>
+          <button type="button" aria-label="Clear selection" className="cursor-pointer rounded-md p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={close}>
+            <Xmark className="size-4" />
+          </button>
+        </div>
+
+        <SectionTitle>Power</SectionTitle>
+        <div className="flex flex-wrap gap-2">
+          <Button size="sm" className="rounded-full" onPress={() => void batch("start")}>Turn on all</Button>
+          <Button size="sm" variant="secondary" className="rounded-full" onPress={() => void batch("shutdown")}>Shutdown all</Button>
+          <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => void batch("force_off")}>Turn off all (force)</Button>
+        </div>
+
+        <SectionTitle>Grouping</SectionTitle>
+        <div className="space-y-2">
+          <input
+            aria-label="Rack name"
+            className="w-full rounded-lg border border-neutral-200 px-2.5 py-2 text-[13px] dark:border-neutral-700 dark:bg-neutral-800"
+            placeholder="Rack name"
+            value={rackName}
+            onChange={(e) => setRackName(e.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" className="rounded-full" onPress={async () => {
+              try {
+                await api.groupRack({ name: rackName || "Rack", node_uids: nodeUids });
+                toast("Rack created. It follows its member nodes when they move.", "success");
+                await onChanged();
+              } catch (e: any) { toast(e.message, "error"); }
+            }}>Group to rack</Button>
+            {rackId ? (
+              <Button size="sm" variant="secondary" className="rounded-full" onPress={async () => { await api.ungroupRack(rackId); toast("Rack released", "success"); await onChanged(); }}>
+                Ungroup from {rack?.name ?? "rack"}
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-[11px] leading-relaxed text-neutral-400">Rack bounds follow member nodes automatically when a member is dragged.</p>
+        </div>
+      </div>
+    </motion.aside>
   );
 }

@@ -18,6 +18,7 @@ interface State {
   user: string | null;
   selectedUid: string | null;
   selectedLinkId: string | null;
+  selectedUids: string[];
   inspectorOpen: boolean;
   telemetry: Record<string, Telemetry>;
   history: Record<string, MetricPoint[]>; // last 5 minutes per node
@@ -27,7 +28,8 @@ interface State {
   configOpen: boolean;
   consoleUid: string | null;
   tourStep: number; // -1 hidden
-  theme: "light" | "dark";
+  theme: "system" | "light" | "dark";
+  resolvedTheme: "light" | "dark";
   setWorkspace: (w: Workspace | null) => void;
   setLoading: (b: boolean) => void;
   setError: (e: string | null) => void;
@@ -43,14 +45,23 @@ interface State {
   setConfigOpen: (b: boolean) => void;
   setConsoleUid: (u: string | null) => void;
   setTourStep: (n: number) => void;
-  setTheme: (t: "light" | "dark") => void;
+  setSelectedUids: (uids: string[]) => void;
+  setTheme: (t: "system" | "light" | "dark") => void;
+  setResolvedTheme: (t: "light" | "dark") => void;
 }
+
+export type ThemeMode = "system" | "light" | "dark";
 
 let toastSeq = 1;
 const HISTORY_MS = 5 * 60 * 1000;
 
-const initialTheme = (): "light" | "dark" =>
-  typeof localStorage !== "undefined" && localStorage.getItem("caelia_theme") === "dark" ? "dark" : "light";
+const initialTheme = (): ThemeMode => {
+  try {
+    const v = localStorage.getItem("caelia_theme_mode");
+    if (v === "system" || v === "light" || v === "dark") return v;
+  } catch { /* ignore */ }
+  return "system";
+};
 
 export const useStore = create<State>((set) => ({
   workspace: null,
@@ -59,6 +70,7 @@ export const useStore = create<State>((set) => ({
   user: null,
   selectedUid: null,
   selectedLinkId: null,
+  selectedUids: [],
   inspectorOpen: false,
   telemetry: {},
   history: {},
@@ -69,6 +81,7 @@ export const useStore = create<State>((set) => ({
   consoleUid: null,
   tourStep: -1,
   theme: initialTheme(),
+  resolvedTheme: "light",
   setWorkspace: (workspace) => set({ workspace, loading: false, error: null }),
   setLoading: (loading) => set({ loading }),
   setError: (error) => set({ error, loading: false }),
@@ -95,10 +108,12 @@ export const useStore = create<State>((set) => ({
   setConfigOpen: (configOpen) => set({ configOpen }),
   setConsoleUid: (consoleUid) => set({ consoleUid }),
   setTourStep: (tourStep) => set({ tourStep }),
+  setSelectedUids: (selectedUids) => set({ selectedUids }),
   setTheme: (theme) => {
-    try { localStorage.setItem("caelia_theme", theme); } catch { /* ignore */ }
+    try { localStorage.setItem("caelia_theme_mode", theme); } catch { /* ignore */ }
     set({ theme });
   },
+  setResolvedTheme: (resolvedTheme) => set({ resolvedTheme }),
 }));
 
 export function nodeByUid(ws: Workspace | null, uid: string | null): CaeliaNode | undefined {

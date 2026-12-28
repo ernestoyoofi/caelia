@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Button, Card, Checkbox } from "@heroui/react";
+import { Button, Card, Checkbox, Label, ListBox, Select } from "@heroui/react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -25,6 +25,107 @@ const CATEGORIES: { id: Category; title: string; desc: string; Icon: React.Compo
 ];
 
 const inputCls = "w-full rounded-lg border border-neutral-200 px-2.5 py-2 text-[13px] outline-none focus:border-neutral-400 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100";
+
+const EMPTY_IMAGES: { name: string; size: number }[] = [];
+
+function useBaseImages(active: boolean) {
+  const [images, setImages] = useState(EMPTY_IMAGES);
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    api.baseImages().then((list: any) => {
+      if (!cancelled && Array.isArray(list)) setImages(list);
+    }).catch(() => { /* keep previous list */ });
+    return () => { cancelled = true; };
+  }, [active]);
+  return images;
+}
+
+function BaseImageSelect({ value, onChange, defaultLabel, images }: {
+  value: string;
+  onChange: (v: string) => void;
+  defaultLabel: string;
+  images: { name: string; size: number }[];
+}) {
+  return (
+    <div>
+      <Label className="mb-1 block text-[12px] text-neutral-500">Base image (on this host)</Label>
+      <Select
+        className="w-full"
+        aria-label="Base image"
+        value={value || "__default__"}
+        onChange={(v) => onChange(v === "__default__" ? "" : String(v ?? ""))}
+      >
+        <Select.Trigger>
+          <Select.Value />
+          <Select.Indicator />
+        </Select.Trigger>
+        <Select.Popover>
+          <ListBox>
+            <ListBox.Item id="__default__" textValue={defaultLabel}>
+              {defaultLabel}
+              <ListBox.ItemIndicator />
+            </ListBox.Item>
+            {images.map((im) => (
+              <ListBox.Item key={im.name} id={im.name} textValue={im.name}>
+                <span className="mono">{im.name}</span>
+                <span className="text-neutral-400"> · {fmtSize(im.size)}</span>
+                <ListBox.ItemIndicator />
+              </ListBox.Item>
+            ))}
+          </ListBox>
+        </Select.Popover>
+      </Select>
+      {images.length === 0 ? (
+        <p className="mt-1 text-[11px] text-neutral-400">No images on the host yet. Upload one in Config &gt; Base images.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function DropBox({ label, hint, accept, onFile }: {
+  label: string;
+  hint?: string;
+  accept?: string;
+  onFile: (f: File) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [fileName, setFileName] = useState("");
+  const pick = (f: File | null | undefined) => {
+    if (!f) return;
+    setFileName(f.name);
+    onFile(f);
+  };
+  return (
+    <div>
+      <button
+        type="button"
+        aria-label={label}
+        onClick={() => inputRef.current?.click()}
+        onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={(e) => { e.preventDefault(); setDragOver(false); pick(e.dataTransfer.files?.[0]); }}
+        className={`flex w-full cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed px-4 py-5 text-center transition ${
+          dragOver
+            ? "border-neutral-900 bg-neutral-100 dark:border-neutral-100 dark:bg-neutral-800"
+            : "border-neutral-300 hover:border-neutral-400 dark:border-neutral-700 dark:hover:border-neutral-500"
+        }`}
+      >
+        <span className="text-[13px] font-medium">{fileName || label}</span>
+        <span className="text-[11px] text-neutral-400">{hint ?? "Drop a file here or click to browse"}</span>
+      </button>
+      <input
+        ref={inputRef}
+        type="file"
+        accept={accept}
+        className="hidden"
+        aria-label={label}
+        onChange={(e) => pick(e.target.files?.[0])}
+      />
+    </div>
+  );
+}
 
 export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> }) {
   const open = useStore((s) => s.createOpen);
@@ -51,6 +152,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const [wizDnsSrv, setWizDnsSrv] = useState("");
   const [wizAddr, setWizAddr] = useState("");
   const [wizMode, setWizMode] = useState("static");
+  const baseImages = useBaseImages(open);
 
   const resetSummary = () => {
     setName(""); setImage(""); setCustomOpts(""); setMachine(""); setFirmware("");
@@ -195,7 +297,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     <div className="space-y-2">
                       {CATEGORIES.map(({ id, title, desc, Icon }) => (
                         <button key={id} type="button" onClick={() => pickCategory(id)} className="block w-full cursor-pointer text-left">
-                          <Card variant={category === id ? "secondary" : "default"} className="w-full transition hover:shadow-md">
+                          <Card variant={category === id ? "secondary" : "default"} className="w-full shadow-none border border-neutral-200 transition hover:border-neutral-400 dark:border-neutral-700">
                             <div className="flex items-center gap-3.5">
                               <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-neutral-900 text-white dark:bg-white dark:text-neutral-900">
                                 <Icon className="size-5" />
@@ -221,7 +323,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     <div className="space-y-2">
                       {profiles.filter((p) => p.type === category).map((p) => (
                         <button key={p.id} type="button" onClick={() => { setProfileId(p.id); resetSummary(); setStep(2); }} className="block w-full cursor-pointer text-left">
-                          <Card variant={profileId === p.id ? "secondary" : "default"} className="w-full transition hover:shadow-md">
+                          <Card variant={profileId === p.id ? "secondary" : "default"} className="w-full shadow-none border border-neutral-200 transition hover:border-neutral-400 dark:border-neutral-700">
                             <div className="flex items-center justify-between gap-3">
                               <span className="min-w-0">
                                 <span className="block text-[14px] font-semibold">{p.label}</span>
@@ -258,14 +360,14 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                             onClick={() => { setCustomMode(mode); if (mode === "blank") setStep(2); }}
                             className="block w-full cursor-pointer text-left"
                           >
-                            <Card variant={customMode === mode ? "secondary" : "default"} className="w-full transition hover:shadow-md">
+                            <Card variant={customMode === mode ? "secondary" : "default"} className="w-full shadow-none border border-neutral-200 transition hover:border-neutral-400 dark:border-neutral-700">
                               <span className="block text-[14px] font-semibold">{title}</span>
                               <span className="block text-[12px] text-neutral-500">{desc}</span>
                             </Card>
                           </button>
                           {customMode === mode && mode === "manual" ? (
                             <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="space-y-2 overflow-hidden px-1 pt-2">
-                              <input className={inputCls} value={image} onChange={(e) => setImage(e.target.value)} placeholder="Base image filename (e.g. alpine-virt.qcow2)" aria-label="Base image filename" />
+                              <BaseImageSelect value={image} onChange={setImage} defaultLabel="No image (blank disk)" images={baseImages} />
                               <textarea className={`${inputCls} mono`} rows={3} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="-netdev user,id=n0 -device virtio-net-pci,netdev=n0" aria-label="Custom QEMU options" />
                               <Button size="sm" className="rounded-full" onPress={() => setStep(2)}>Review configuration</Button>
                             </motion.div>
@@ -300,7 +402,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                       </motion.div>
                     ) : null}
 
-                    <Card variant="secondary" className="w-full">
+                    <Card variant="secondary" className="w-full shadow-none border border-neutral-200 dark:border-neutral-700">
                       <Card.Header className="pb-1">
                         <Card.Title className="text-[13px]">Hardware</Card.Title>
                       </Card.Header>
@@ -331,7 +433,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                       </Card.Content>
                     </Card>
 
-                    <Card variant="default" className="mt-2.5 w-full">
+                    <Card variant="default" className="mt-2.5 w-full shadow-none border border-neutral-200 dark:border-neutral-700">
                       <Card.Header className="pb-1">
                         <Card.Title className="text-[13px]">Options</Card.Title>
                       </Card.Header>
@@ -341,10 +443,12 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                             <span className="mb-1 block text-[12px] text-neutral-500">Node name (optional)</span>
                             <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Auto: <Profile> - Node<N>" />
                           </label>
-                          <label className="block">
-                            <span className="mb-1 block text-[12px] text-neutral-500">Base image {summaryProfile ? `(template: ${summaryProfile.image || "none"})` : ""}</span>
-                            <input className={`${inputCls} mono`} value={image} onChange={(e) => setImage(e.target.value)} placeholder={summaryProfile?.image || "empty for blank custom"} aria-label="Base image filename" />
-                          </label>
+                          <BaseImageSelect
+                            value={image}
+                            onChange={setImage}
+                            defaultLabel={summaryProfile?.image ? `Template default (${summaryProfile.image})` : "None (no image)"}
+                            images={baseImages}
+                          />
                           <label className="block">
                             <span className="mb-1 block text-[12px] text-neutral-500">Extra QEMU options (optional{isCustom ? ", free" : ", ethernet managed by Caelia"})</span>
                             <textarea className={`${inputCls} mono`} rows={2} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="-cpu host" />
@@ -428,9 +532,9 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
   const [encrypt, setEncrypt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [jobMsg, setJobMsg] = useState("");
-  const importFile = useRef<HTMLInputElement>(null);
-  const openKeyFile = useRef<HTMLInputElement>(null);
-  const imageFile = useRef<HTMLInputElement>(null);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [openKeyFile, setOpenKeyFile] = useState<File | null>(null);
+  const [imageFile, setImageFile] = useState<File | null>(null);
 
   const load = async () => {
     try { setArchives((await api.archives()) as ArchiveInfo[]); } catch { /* keep */ }
@@ -463,13 +567,13 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
   };
 
   const doImport = async () => {
-    const f = importFile.current?.files?.[0];
+    const f = importFile;
     if (!f) { toast("Select a .caeliaboard file first", "error"); return; }
     setBusy(true);
     try {
       const fd = new FormData();
       fd.append("file", f);
-      const kf = openKeyFile.current?.files?.[0];
+      const kf = openKeyFile;
       if (kf) fd.append("open_file", kf);
       const res = await fetch("/api/archive/import", { method: "POST", body: fd, credentials: "same-origin" });
       const body = await res.json().catch(() => ({}));
@@ -485,7 +589,7 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
   };
 
   const doUploadImage = async () => {
-    const f = imageFile.current?.files?.[0];
+    const f = imageFile;
     if (!f) { toast("Select an image file first (.qcow2, .img, .vmdk)", "error"); return; }
     setBusy(true);
     try {
@@ -500,7 +604,7 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
       toast(e.message, "error");
     } finally {
       setBusy(false);
-      if (imageFile.current) imageFile.current.value = "";
+      setImageFile(null);
     }
   };
 
@@ -566,15 +670,17 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
 
               <div className="mt-3 rounded-2xl bg-neutral-50 p-3.5 dark:bg-neutral-800/60">
                 <p className="mb-2 text-[12px] font-semibold">Import .caeliaboard / .key.caeliaboard</p>
-                <input ref={importFile} type="file" accept=".caeliaboard" className="block text-[12px]" aria-label="Archive file" />
-                <input ref={openKeyFile} type="file" accept=".caeliaboard" className="mt-1 block text-[12px]" aria-label="Open key file (for encrypted archives)" />
+                <div className="space-y-2">
+                  <DropBox label="Drop archive here or click to browse" accept=".caeliaboard" onFile={setImportFile} />
+                  <DropBox label="Open key file (encrypted archives only)" accept=".caeliaboard" onFile={setOpenKeyFile} />
+                </div>
                 <Button size="sm" variant="secondary" className="mt-2 rounded-full" isDisabled={busy} onPress={() => void doImport()}>Import &amp; run</Button>
                 <p className="mt-1 text-[11px] text-neutral-400">For encrypted archives, also attach the matching .open.caeliaboard key file.</p>
               </div>
 
               <h3 className="mb-2 mt-6 text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Base images</h3>
               <div className="rounded-2xl bg-neutral-50 p-3.5 dark:bg-neutral-800/60">
-                <input ref={imageFile} type="file" accept=".qcow2,.img,.vmdk,.iso,.raw" className="block text-[12px]" aria-label="Base image file" />
+                <DropBox label="Drop base image here or click to browse" hint=".qcow2, .img, .vmdk, .iso or .raw" accept=".qcow2,.img,.vmdk,.iso,.raw" onFile={setImageFile} />
                 <Button size="sm" variant="secondary" className="mt-2 rounded-full" isDisabled={busy} onPress={() => void doUploadImage()}>Upload image</Button>
                 <p className="mt-1 text-[11px] leading-relaxed text-neutral-400">Stored in the host base-images folder and used read-only as the backing file for new node disks.</p>
               </div>

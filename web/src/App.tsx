@@ -35,6 +35,65 @@ const TOUR_STEPS = [
   "Ping both ways between the two nodes. The link works when both reply.",
 ];
 
+function SunIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+      <circle cx="12" cy="12" r="4" fill="currentColor" stroke="none" />
+      <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
+    </svg>
+  );
+}
+function MoonIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+      <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+    </svg>
+  );
+}
+function SystemIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden>
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" strokeWidth="2" />
+      <path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor" />
+    </svg>
+  );
+}
+
+// Merge server snapshots into React Flow-owned nodes/edges without dropping
+// internal fields (measured, handle bounds, dragging, selected). Replacing
+// whole objects mid-gesture makes React Flow and the parent fight over the
+// same nodes, which surfaces as React error #185 during drags.
+function mergeFlowNodes(prev: Node[], incoming: Node[]): Node[] {
+  if (prev.length === incoming.length && prev.every((n, i) => {
+    const m = incoming[i];
+    return n.id === m.id && n.type === m.type && n.position.x === m.position.x && n.position.y === m.position.y &&
+      JSON.stringify(n.data) === JSON.stringify(m.data);
+  })) {
+    return prev;
+  }
+  const byId = new Map(prev.map((n) => [n.id, n]));
+  return incoming.map((n) => {
+    const o = byId.get(n.id);
+    return o ? { ...o, type: n.type, position: n.position, data: n.data, width: n.width, height: n.height, zIndex: n.zIndex } : n;
+  });
+}
+
+function mergeFlowEdges(prev: Edge[], incoming: Edge[]): Edge[] {
+  if (prev.length === incoming.length && prev.every((e, i) => {
+    const m = incoming[i];
+    return e.id === m.id && e.source === m.source && e.target === m.target &&
+      e.sourceHandle === m.sourceHandle && e.targetHandle === m.targetHandle &&
+      JSON.stringify(e.data) === JSON.stringify(m.data);
+  })) {
+    return prev;
+  }
+  const byId = new Map(prev.map((e) => [e.id, e]));
+  return incoming.map((e) => {
+    const o = byId.get(e.id);
+    return o ? { ...o, source: e.source, target: e.target, sourceHandle: e.sourceHandle, targetHandle: e.targetHandle, data: e.data, type: e.type } : e;
+  });
+}
+
 function LogoMark() {
   return (
     <div className="mx-auto flex size-12 items-center justify-center rounded-2xl border border-neutral-200 bg-white dark:border-neutral-700 dark:bg-neutral-900" aria-hidden>
@@ -56,8 +115,22 @@ export default function App() {
   const setWorkspace = useStore((s) => s.setWorkspace);
   const setError = useStore((s) => s.setError);
   const toast = useStore((s) => s.toast);
-  const theme = useStore((s) => s.theme);
+  const themeMode = useStore((s) => s.theme);
+  const resolvedTheme = useStore((s) => s.resolvedTheme);
   const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null);
+
+  // Resolve system/light/dark into an effective theme and keep it in sync
+  // with the OS setting while in system mode.
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const r = themeMode === "system" ? (mq.matches ? "dark" : "light") : themeMode;
+      useStore.getState().setResolvedTheme(r);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [themeMode]);
 
   const refresh = useCallback(async () => {
     try {
@@ -153,7 +226,7 @@ export default function App() {
     return () => { closed = true; clearTimeout(retry); };
   }, [user, refresh, setWorkspace, toast]);
 
-  const wrapClass = theme === "dark" ? "dark " : "";
+  const wrapClass = resolvedTheme === "dark" ? "dark " : "";
 
   if (setupNeeded) {
     return (
@@ -179,7 +252,7 @@ export default function App() {
   }
 
   return (
-    <div className={`${wrapClass}h-full text-neutral-900 dark:text-neutral-100`} style={{ background: theme === "dark" ? "#0a0a0b" : "#eeeeee" }}>
+    <div className={`${wrapClass}h-full text-neutral-900 dark:text-neutral-100`} style={{ background: resolvedTheme === "dark" ? "#0a0a0b" : "#eeeeee" }}>
       <Canvas onChanged={refresh} />
       <Inspector onChanged={refresh} />
       <Tour />
@@ -305,8 +378,10 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const loading = useStore((s) => s.loading);
   const error = useStore((s) => s.error);
   const setLoading = useStore((s) => s.setLoading);
-  const theme = useStore((s) => s.theme);
+  const themeMode = useStore((s) => s.theme);
+  const resolvedTheme = useStore((s) => s.resolvedTheme);
   const setTheme = useStore((s) => s.setTheme);
+  const setSelectedUids = useStore((s) => s.setSelectedUids);
   const user = useStore((s) => s.user);
   const setUser = useStore((s) => s.setUser);
   const toast = useStore((s) => s.toast);
@@ -316,8 +391,12 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const setConfigOpen = useStore((s) => s.setConfigOpen);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [rfSelected, setRfSelected] = useState<string[]>([]);
-  const dragging = useRef(false);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; uid: string } | null>(null);
+  // True while a node drag or a connection drag is in progress. Server
+  // snapshots are never merged into React Flow during a gesture: replacing
+  // node objects then drops internal fields (measured/selected) and React
+  // Flow fights the parent into React error #185.
+  const interacting = useRef(false);
 
   const derived = useMemo(() => {
     const connected: Record<string, boolean> = {};
@@ -368,25 +447,14 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     return { nodeList, edgeList, sig };
   }, [ws]);
 
-  const lastSig = useRef("");
-  useEffect(() => {
-    if (derived.sig === lastSig.current) return;
-    lastSig.current = derived.sig;
-    if (!dragging.current) {
-      setNodes((prev) => {
-        const prevById = new Map(prev.map((n) => [n.id, n]));
-        return derived.nodeList.map((n) => {
-          const old = prevById.get(n.id);
-          if (!old) return n;
-          // Reuse the previous object (and its live position) when only
-          // unrelated fields changed; React Flow keeps working on it.
-          const sameData = JSON.stringify(old.data) === JSON.stringify(n.data);
-          return sameData ? { ...old, position: old.position } : { ...n, position: old.position };
-        });
-      });
-    }
-    setEdges(derived.edgeList);
-  }, [derived, setNodes, setEdges]);
+  const derivedRef = useRef(derived);
+  derivedRef.current = derived;
+  const applyDerived = useCallback(() => {
+    if (interacting.current) return;
+    setNodes((prev) => mergeFlowNodes(prev, derivedRef.current.nodeList));
+    setEdges((prev) => mergeFlowEdges(prev, derivedRef.current.edgeList));
+  }, [setNodes, setEdges]);
+  useEffect(() => { applyDerived(); }, [derived, applyDerived]);
 
   const onConnect = useCallback(
     async (c: Connection) => {
@@ -406,6 +474,30 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     },
     [onChanged, toast],
   );
+
+  const handleNodeClick = useCallback((_: any, n: Node) => {
+    if (n.type === "vm" || n.type === "passive") selectNode(n.id);
+  }, [selectNode]);
+  const handleEdgeClick = useCallback((_: any, e: Edge) => selectLink(e.id), [selectLink]);
+  const handlePaneClick = useCallback(() => {
+    selectNode(null); selectLink(null); setSelectedUids([]); setCtxMenu(null);
+  }, [selectNode, selectLink, setSelectedUids]);
+  const handleSelectionChange = useCallback(({ nodes: sel }: { nodes: Node[] }) => {
+    setSelectedUids(sel.map((n) => n.id));
+  }, [setSelectedUids]);
+  const handleConnectStart = useCallback(() => { interacting.current = true; }, []);
+  const handleConnectEnd = useCallback(() => { interacting.current = false; applyDerived(); }, [applyDerived]);
+  const handleNodeContextMenu = useCallback((e: React.MouseEvent, n: Node) => {
+    e.preventDefault();
+    if (n.type === "vm" || n.type === "passive") {
+      setCtxMenu({ x: e.clientX, y: e.clientY, uid: n.id });
+    }
+  }, []);
+
+  const ctxAct = async (fn: () => Promise<unknown>) => {
+    setCtxMenu(null);
+    try { await fn(); await onChanged(); } catch (e: any) { toast(e.message, "error"); }
+  };
 
   const logout = async () => {
     try { await api.logout(); } catch { /* noop */ }
@@ -438,25 +530,45 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         elementsSelectable
         zoomOnScroll
         panOnDrag
-        onSelectionChange={({ nodes: sel }) => setRfSelected(sel.map((n) => n.id))}
-        onNodeClick={(_, n) => { if (n.type === "vm" || n.type === "passive") selectNode(n.id); }}
-        onEdgeClick={(_, e) => selectLink(e.id)}
-        onPaneClick={() => { selectNode(null); selectLink(null); setRfSelected([]); }}
-        onNodeDragStart={() => { dragging.current = true; }}
+        onSelectionChange={handleSelectionChange}
+        onNodeClick={handleNodeClick}
+        onEdgeClick={handleEdgeClick}
+        onPaneClick={handlePaneClick}
+        onNodeContextMenu={handleNodeContextMenu}
+        onConnectStart={handleConnectStart}
+        onConnectEnd={handleConnectEnd}
+        onNodeDragStart={() => { interacting.current = true; }}
+        onSelectionDragStart={() => { interacting.current = true; }}
         onNodeDragStop={async (_, n) => {
-          dragging.current = false;
+          interacting.current = false;
           const abs = (n as any).positionAbsolute ?? n.position;
           if (n.type === "vm" || n.type === "passive") {
-            try { await api.patchNode(n.id, { position: { x: abs.x, y: abs.y, z: 0 } }); }
-            catch { /* next refresh resyncs */ }
+            try {
+              await api.patchNode(n.id, { position: { x: abs.x, y: abs.y, z: 0 } });
+              // Keep the rack bounds glued to its member nodes.
+              const st = useStore.getState();
+              const wsNow = st.workspace;
+              const self = wsNow?.nodes.find((x) => x.uid === n.id);
+              if (self?.rack_id && wsNow) {
+                const members = wsNow.nodes.filter((x) => x.rack_id === self.rack_id)
+                  .map((x) => (x.uid === n.id ? { ...x.position, x: abs.x, y: abs.y } : x.position));
+                const minX = Math.min(...members.map((m) => m.x)) - 16;
+                const minY = Math.min(...members.map((m) => m.y)) - 44;
+                const maxX = Math.max(...members.map((m) => m.x)) + 248;
+                const maxY = Math.max(...members.map((m) => m.y)) + 190;
+                await api.rackBounds(self.rack_id, { x: minX, y: minY, width: maxX - minX, height: maxY - minY });
+              }
+            } catch { /* next refresh resyncs */ }
           }
+          applyDerived();
         }}
+        onSelectionDragStop={() => { interacting.current = false; applyDerived(); }}
         fitView
-        colorMode={theme}
+        colorMode={resolvedTheme}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={24} size={1.4} color={theme === "dark" ? "#2e2e33" : "#c9c9c9"} />
-        <MiniMap position="bottom-right" pannable zoomable style={{ background: theme === "dark" ? "#171717" : "#f7f7f7", borderRadius: 12 }} />
+        <Background variant={BackgroundVariant.Dots} gap={24} size={1.4} color={resolvedTheme === "dark" ? "#2e2e33" : "#c9c9c9"} />
+        <MiniMap position="bottom-right" pannable zoomable style={{ background: resolvedTheme === "dark" ? "#171717" : "#f7f7f7", borderRadius: 12 }} />
       </ReactFlow>
 
       {/* Floating top-left actions */}
@@ -477,12 +589,12 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       <div className="absolute right-3 top-3 z-30 flex items-center gap-2">
         <button
           type="button"
-          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-          title={theme === "dark" ? "Light theme" : "Dark theme"}
-          onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-          className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-neutral-900 shadow-lg transition hover:scale-105 dark:bg-white"
+          aria-label={`Theme: ${themeMode}. Activate to switch theme.`}
+          title={`Theme: ${themeMode} (click to change)`}
+          onClick={() => setTheme(themeMode === "system" ? "light" : themeMode === "light" ? "dark" : "system")}
+          className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-neutral-900 text-white shadow-lg transition hover:scale-105 dark:bg-white dark:text-neutral-900"
         >
-          <span className="block size-4 rounded-full border-2 border-white dark:border-neutral-900" style={{ background: theme === "dark" ? "#0a0a0b" : "linear-gradient(90deg, #fff 50%, #111 50%)", borderColor: theme === "dark" ? "#0a0a0b" : "#fff" }} aria-hidden />
+          {themeMode === "dark" ? <MoonIcon /> : themeMode === "light" ? <SunIcon /> : <SystemIcon />}
         </button>
         <Button size="sm" variant="danger" className="rounded-full bg-red-600 text-white shadow-lg" onPress={() => void logout()}>
           <ArrowRightFromLine className="size-4" /> Logout
@@ -521,57 +633,47 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         {ws?.workspace_name ?? "workspace"} · {ws?.nodes.length ?? 0} nodes · {user ?? ""}
       </div>
 
-      <SelectionBarInner selected={rfSelected} onChanged={onChanged} />
+      {ctxMenu ? (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setCtxMenu(null)} onContextMenu={(e) => { e.preventDefault(); setCtxMenu(null); }} />
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.12 }}
+            className="fixed z-50 min-w-[210px] rounded-2xl border border-neutral-200/80 bg-white p-1.5 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+            style={{ left: Math.min(ctxMenu.x, window.innerWidth - 230), top: Math.min(ctxMenu.y, window.innerHeight - 300) }}
+            role="menu" aria-label="Node actions"
+          >
+            {(() => {
+              const n = ws?.nodes.find((x) => x.uid === ctxMenu.uid);
+              if (!n) return null;
+              const isVM = n.type !== "passive" && !(n.type === "switch" && n.subtype === "unmanaged");
+              const running = n.observed_state === "running";
+              const paused = n.observed_state === "paused";
+              const item = "flex w-full cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-[13px] hover:bg-neutral-100 dark:hover:bg-neutral-800";
+              return (
+                <>
+                  <p className="px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-neutral-400">{n.name}</p>
+                  {isVM ? <button type="button" role="menuitem" className={item} onClick={() => { setCtxMenu(null); useStore.getState().setConsoleUid(n.uid); }}>Open Console Machine</button> : null}
+                  <button type="button" role="menuitem" className={item} onClick={() => { setCtxMenu(null); selectNode(n.uid); }}>More info</button>
+                  {n.type === "passive" ? (
+                    <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.patchNode(n.uid, { power: n.power === "off" ? "on" : "off" }))}>{n.power === "off" ? "Power on" : "Power off"}</button>
+                  ) : running || paused ? (
+                    <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.power(n.uid, "shutdown"))}>Stop</button>
+                  ) : (
+                    <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.power(n.uid, "start"))}>Start</button>
+                  )}
+                  {isVM && running ? <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.power(n.uid, "pause"))}>Pause</button> : null}
+                  {isVM && paused ? <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.power(n.uid, "resume"))}>Resume</button> : null}
+                  <button type="button" role="menuitem" className={`${item} text-red-600`} onClick={() => void ctxAct(async () => { if (running || paused) await api.power(n.uid, "force_off"); await api.deleteNode(n.uid); })}>Delete machine</button>
+                </>
+              );
+            })()}
+          </motion.div>
+        </>
+      ) : null}
     </main>
   );
 }
 
-function SelectionBarInner({ selected, onChanged }: { selected: string[]; onChanged: () => Promise<void> }) {
-  const toast = useStore((s) => s.toast);
-  const ws = useStore((s) => s.workspace);
-  const [rackName, setRackName] = useState("");
-  const nodeUids = selected.filter((id) => ws?.nodes.some((n) => n.uid === id));
-  if (nodeUids.length === 0) return null;
-  const rackId = ws?.nodes.find((n) => n.uid === nodeUids[0])?.rack_id;
-
-  const batch = async (action: string) => {
-    try {
-      await api.batchPower(nodeUids, action);
-      toast(`Batch ${action} applied to ${nodeUids.length} nodes`, "success");
-      await onChanged();
-    } catch (e: any) { toast(e.message, "error"); }
-  };
-
-  return (
-    <motion.div
-      initial={{ y: -14, opacity: 0 }} animate={{ y: 0, opacity: 1 }}
-      className="absolute left-1/2 top-14 z-30 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-full border border-neutral-200/70 bg-white px-3 py-2 shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
-      role="toolbar" aria-label="Selection actions"
-    >
-      <span className="text-[13px] font-semibold">As selection ({nodeUids.length})</span>
-      <input
-        aria-label="Rack name"
-        className="w-32 rounded-full border border-neutral-200 px-2.5 py-1 text-[12px] dark:border-neutral-700 dark:bg-neutral-800"
-        placeholder="Rack name"
-        value={rackName}
-        onChange={(e) => setRackName(e.target.value)}
-      />
-      <Button size="sm" variant="secondary" className="rounded-full" onPress={async () => {
-        try {
-          await api.groupRack({ name: rackName || "Rack", node_uids: nodeUids });
-          toast("Rack created", "success");
-          await onChanged();
-        } catch (e: any) { toast(e.message, "error"); }
-      }}>Group to rack</Button>
-      {rackId ? (
-        <Button size="sm" variant="secondary" className="rounded-full" onPress={async () => { await api.ungroupRack(rackId); toast("Rack released", "success"); await onChanged(); }}>Ungroup</Button>
-      ) : null}
-      <Button size="sm" className="rounded-full" onPress={() => void batch("start")}>Turn on all</Button>
-      <Button size="sm" variant="secondary" className="rounded-full" onPress={() => void batch("shutdown")}>Shutdown all</Button>
-      <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => void batch("force_off")}>Turn off all (force)</Button>
-    </motion.div>
-  );
-}
 
 function Tour() {
   const step = useStore((s) => s.tourStep);

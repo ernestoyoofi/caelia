@@ -5,6 +5,7 @@ import { Chip } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
 import CirclePause from "@gravity-ui/icons/CirclePause";
 import Ellipsis from "@gravity-ui/icons/Ellipsis";
+import Lock from "@gravity-ui/icons/Lock";
 import type { CaeliaNode, Link } from "../types";
 import { useStore } from "../store";
 import { api } from "../api";
@@ -12,7 +13,7 @@ import { api } from "../api";
 export function stateColor(state: string): string {
   switch (state) {
     case "running": case "up": return "#1a7f37";
-    case "starting": case "stopping": case "provisioning": return "#b7791f";
+    case "starting": case "stopping": case "provisioning": case "paused": return "#b7791f";
     case "crashed": case "error": case "los": return "#c0392b";
     case "flapping": case "degraded": return "#d97706";
     case "frozen": return "#2563eb";
@@ -137,7 +138,11 @@ export const VMNode = memo(({ data, selected }: NodeProps) => {
           <span style={{ color: stateColor(node.observed_state) }}>●</span>&nbsp;{node.observed_state}
         </Chip>
         {node.type === "custom" ? <Chip size="sm" variant="soft" color="warning">custom</Chip> : null}
-        {node.locked ? <Chip size="sm" variant="soft">hw locked</Chip> : null}
+        {node.locked ? (
+          <span className="inline-flex items-center gap-1 text-[10px] text-neutral-400" title="Hardware locked" aria-label="Hardware locked">
+            <Lock className="size-3.5" aria-hidden /> locked
+          </span>
+        ) : null}
       </div>
       <PortHandles node={node} connected={connected} />
     </motion.div>

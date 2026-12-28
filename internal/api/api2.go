@@ -309,6 +309,34 @@ func (s *Server) handleRenameRack(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, 404, "rack not found")
 }
 
+func (s *Server) handleRackBounds(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req struct {
+		X, Y, Width, Height float64
+	}
+	var raw struct {
+		X float64 `json:"x"`
+		Y float64 `json:"y"`
+		W float64 `json:"width"`
+		H float64 `json:"height"`
+	}
+	if err := decode(r, &raw); err != nil {
+		writeErr(w, 400, "invalid body")
+		return
+	}
+	_ = req
+	racks, _ := s.Store.Racks()
+	for _, rk := range racks {
+		if rk.ID == id {
+			rk.X, rk.Y, rk.Width, rk.Height = raw.X, raw.Y, raw.W, raw.H
+			_ = s.Store.SaveRack(&rk)
+			writeJSON(w, 200, rk)
+			return
+		}
+	}
+	writeErr(w, 404, "rack not found")
+}
+
 func (s *Server) handleUngroupRack(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	racks, _ := s.Store.Racks()
@@ -664,6 +692,9 @@ func (s *Server) handleUploadBaseImage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.Close()
+		// Base images are read-only templates: node disks are per-node
+		// overlays created from them and removed when the node is deleted.
+		_ = os.Chmod(dst, 0o444)
 		s.Emit("base_image_uploaded", "", "base image uploaded: "+name)
 		writeJSON(w, 201, map[string]any{"name": name})
 		return

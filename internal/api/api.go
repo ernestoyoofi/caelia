@@ -153,6 +153,7 @@ func (s *Server) Routes() http.Handler {
 	}))
 	mux.HandleFunc("POST /api/racks/group", s.withAuthAny(s.handleGroupRack))
 	mux.HandleFunc("POST /api/racks/{id}/rename", s.withAuthAny(s.handleRenameRack))
+	mux.HandleFunc("POST /api/racks/{id}/bounds", s.withAuthAny(s.handleRackBounds))
 	mux.HandleFunc("POST /api/racks/{id}/ungroup", s.withAuthAny(s.handleUngroupRack))
 	mux.HandleFunc("POST /api/shapes", s.withAuthAny(s.handleUpsertShape))
 	mux.HandleFunc("DELETE /api/shapes/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
@@ -840,6 +841,28 @@ func (s *Server) Power(uid, action string, manual bool) error {
 	}
 	ctx := context.Background()
 	switch action {
+	case "pause":
+		if !store.IsVM(n) {
+			return fmt.Errorf("pause hanya untuk VM")
+		}
+		if err := s.Runner.Freeze(uid); err != nil {
+			return err
+		}
+		n.ObservedState = "paused"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_paused", uid, n.Name+" paused (QMP stop)")
+		return nil
+	case "resume":
+		if !store.IsVM(n) {
+			return fmt.Errorf("resume hanya untuk VM")
+		}
+		if err := s.Runner.Unfreeze(uid); err != nil {
+			return err
+		}
+		n.ObservedState = "running"
+		_ = s.Store.SaveNode(n)
+		s.Emit("node_resumed", uid, n.Name+" resumed (QMP cont)")
+		return nil
 	case "start":
 		if manual {
 			n.RestartAttempts = 0
@@ -1189,7 +1212,7 @@ func nodeEffectivelyOn(n *store.Node) bool {
 	if store.IsPassive(n) {
 		return n.Power != "off"
 	}
-	return n.ObservedState == "running"
+	return n.ObservedState == "running" || n.ObservedState == "paused"
 }
 
 func (s *Server) syncFlapper(l store.Link) {
