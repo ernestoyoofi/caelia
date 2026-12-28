@@ -280,12 +280,15 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
                   if (!confirmDelete) { setConfirmDelete(true); return; }
                   void act(async () => {
                     const wsNow = await api.workspace();
-                    for (const uid of rack.node_ids) {
+                    const live = rack.node_ids.filter((uid: string) => {
                       const n = wsNow.nodes.find((x: any) => x.uid === uid);
-                      if (n && (n.observed_state === "running" || n.observed_state === "paused")) {
-                        await api.power(uid, "force_off").catch(() => undefined);
-                      }
-                      await api.deleteNode(uid).catch(() => undefined);
+                      return n && (n.observed_state === "running" || n.observed_state === "paused" || n.observed_state === "starting");
+                    });
+                    if (live.length > 0) {
+                      throw new Error("Shut down all nodes in this rack before deleting the group");
+                    }
+                    for (const uid of rack.node_ids) {
+                      await api.deleteNode(uid);
                     }
                     await api.ungroupRack(rack.id).catch(() => undefined);
                   }, "Group and its nodes deleted");

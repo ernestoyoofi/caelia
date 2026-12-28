@@ -708,7 +708,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
                   )}
                   {isVM && running ? <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.power(n.uid, "pause"))}>Pause</button> : null}
                   {isVM && paused ? <button type="button" role="menuitem" className={item} onClick={() => void ctxAct(() => api.power(n.uid, "resume"))}>Resume</button> : null}
-                  <button type="button" role="menuitem" className={`${item} text-red-600`} onClick={() => void ctxAct(async () => { if (running || paused) await api.power(n.uid, "force_off"); await api.deleteNode(n.uid); })}>Delete machine</button>
+                  <button type="button" role="menuitem" className={`${item} text-red-600`} onClick={() => void ctxAct(() => api.deleteNode(n.uid))}>Delete machine</button>
                 </>
               );
             })()}

@@ -628,8 +628,15 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "node not found")
 		return
 	}
-	if n.ObservedState == "running" || n.ObservedState == "starting" {
-		writeErr(w, 409, "node is still running; shut it down before deleting")
+	// A node may only be deleted once it is really off. Checking the live
+	// QEMU process (not just the stored state) also covers stale states
+	// such as paused or crashed-but-still-alive processes.
+	if store.IsVM(n) && s.Runner.Alive(uid) {
+		writeErr(w, 409, fmt.Sprintf("node is still running (QEMU pid %d); shut it down before deleting", s.Runner.PID(uid)))
+		return
+	}
+	if n.ObservedState == "running" || n.ObservedState == "starting" || n.ObservedState == "paused" {
+		writeErr(w, 409, "node is still on; shut it down before deleting")
 		return
 	}
 	lock := s.nodeLock(uid)

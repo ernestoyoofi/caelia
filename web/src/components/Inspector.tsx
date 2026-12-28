@@ -137,6 +137,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
 
   const isVM = node.type !== "passive" && !(node.type === "switch" && node.subtype === "unmanaged");
   const on = node.observed_state === "running" || (node.type === "passive" && node.power !== "off");
+  const deleteBlocked = on || node.observed_state === "paused" || node.observed_state === "starting";
   const tel = telemetry[node.uid];
   const points = history[node.uid] ?? [];
   const last = points[points.length - 1];
@@ -407,11 +408,11 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                 </div>
               </div>
             ) : (
-              <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={on} onPress={() => setConfirmDelete(true)}>
+              <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={deleteBlocked} onPress={() => setConfirmDelete(true)}>
                 <TrashBin className="size-4" /> Delete node
               </Button>
             )}
-            {on ? <p className="mt-1 text-[12px] text-neutral-400">Shut the node down first to delete it.</p> : null}
+            {deleteBlocked ? <p className="mt-1 text-[12px] text-neutral-400">Shut the node down first to delete it.</p> : null}
           </div>
         </div>
       </div>
