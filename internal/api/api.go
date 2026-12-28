@@ -141,6 +141,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{uid}/duplicate", s.withAuthAny(s.handleDuplicateNode))
 	mux.HandleFunc("POST /api/nodes/{uid}/power", s.withAuthAny(s.handlePower))
 	mux.HandleFunc("POST /api/nodes/{uid}/reset-disk", s.withAuthAny(s.handleResetDisk))
+	mux.HandleFunc("GET /api/nodes/{uid}/disks", s.withAuthAny(s.handleListDisks))
 	mux.HandleFunc("POST /api/nodes/{uid}/ports", s.withAuthAny(s.handleAddPort))
 	mux.HandleFunc("POST /api/workspace/nodes/power", s.withAuthAny(s.handleBatchPower))
 	mux.HandleFunc("POST /api/links", s.withAuthAny(s.handleCreateLink))
@@ -467,7 +468,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		UID: uid, Type: prof.Type, Subtype: prof.Subtype, Profile: prof.ID, ProfileVersion: "builtin-1",
 		Image: prof.Image, Firmware: prof.Firmware, Machine: prof.Machine, NICModel: prof.NICModel,
 		CPU: prof.CPU, RAMMB: prof.RAMMB, Locked: prof.Locked, CustomQemuOpts: req.CustomQemuOpts,
-		DesiredPower: "off", ObservedState: "created", Power: "on",
+		DesiredPower: "off", ObservedState: "created", Power: "on", BootPriority: "disk",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
 	if req.Image != "" {
@@ -577,6 +578,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		CustomQemuOpts *string          `json:"custom_qemu_opts,omitempty"`
 		Power          *string          `json:"power,omitempty"` // passive on|off
 		MediaProfile   *string          `json:"media_profile,omitempty"`
+		BootPriority   *string          `json:"boot_priority,omitempty"`
 		RackID         *string          `json:"rack_id,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -612,6 +614,15 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	if req.MediaProfile != nil {
 		n.MediaProfile = *req.MediaProfile
 	}
+	if req.BootPriority != nil {
+		switch *req.BootPriority {
+		case "disk", "cd", "network", "menu":
+			n.BootPriority = *req.BootPriority
+		default:
+			writeErr(w, 400, "boot_priority must be disk, cd, network, or menu")
+			return
+		}
+	}
 	if req.RackID != nil {
 		n.RackID = *req.RackID
 	}
@@ -623,7 +634,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil
+	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil
 	if onlyPosition {
 		s.Emit("node_moved", uid, n.Name+" moved")
 	} else {

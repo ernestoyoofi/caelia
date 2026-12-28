@@ -58,6 +58,7 @@ export const api = {
   batchPower: (uids: string[], action: string) =>
     req("/api/workspace/nodes/power", { method: "POST", body: JSON.stringify({ uids, action }) }),
   resetDisk: (uid: string) => req(`/api/nodes/${uid}/reset-disk`, { method: "POST", body: "{}" }),
+  disks: (uid: string) => req<any[]>(`/api/nodes/${uid}/disks`),
   addPort: (uid: string, slot: string) =>
     req(`/api/nodes/${uid}/ports`, { method: "POST", body: JSON.stringify({ slot }) }),
   createLink: (body: unknown) => req<any>("/api/links", { method: "POST", body: JSON.stringify(body) }),

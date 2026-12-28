@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"os/exec"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -651,6 +652,61 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 }
 
 var _ = json.Marshal
+
+
+// handleListDisks lists the per-node virtual disks (overlays) created for a
+// node. The first entry is the boot disk; multi-disk support is a later
+// feature, the UI already reserves space for it.
+func (s *Server) handleListDisks(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	if _, err := s.Store.GetNode(uid); err != nil {
+		writeErr(w, 404, "node not found")
+		return
+	}
+	dir := filepath.Join(s.DataDir, "nodes", uid)
+	ents, err := os.ReadDir(dir)
+	out := []map[string]any{}
+	if err == nil {
+		for _, e := range ents {
+			if e.IsDir() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(e.Name()))
+			if ext != ".qcow2" && ext != ".img" && ext != ".vmdk" && ext != ".raw" {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			entry := map[string]any{
+				"name":         e.Name(),
+				"size":         fi.Size(),
+				"modified_at":  fi.ModTime().UTC().Format(time.RFC3339),
+				"is_boot_disk": e.Name() == "disk0.qcow2",
+			}
+			if backing := qemuBackingFile(filepath.Join(dir, e.Name())); backing != "" {
+				entry["backing_file"] = backing
+			}
+			out = append(out, entry)
+		}
+	}
+	writeJSON(w, 200, out)
+}
+
+func qemuBackingFile(path string) string {
+	out, err := exec.Command("qemu-img", "info", "--force-share", "--output=json", path).Output()
+	if err != nil {
+		return ""
+	}
+	var info struct {
+		BackingFilename string `json:"backing-filename"`
+	}
+	if json.Unmarshal(out, &info) != nil {
+		return ""
+	}
+	return info.BackingFilename
+}
 
 // ---------- Base images & storage (Config panel) ----------
 

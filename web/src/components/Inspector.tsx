@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { Button, Checkbox, Chip, Label, ListBox, Select } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
@@ -122,6 +122,13 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const [customOpts, setCustomOpts] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [baseImages, setBaseImages] = useState<{ name: string; size: number }[]>([]);
+  const [disks, setDisks] = useState<{ name: string; size: number; backing_file?: string; is_boot_disk?: boolean }[]>([]);
+  useEffect(() => {
+    if (!selectedUid) return;
+    api.baseImages().then((list: any) => { if (Array.isArray(list)) setBaseImages(list); }).catch(() => { /* keep */ });
+    api.disks(selectedUid).then((list: any) => { if (Array.isArray(list)) setDisks(list); }).catch(() => setDisks([]));
+  }, [selectedUid]);
 
   if (selectedUids.length > 1) {
     return <SelectionPanel uids={selectedUids} onChanged={onChanged} />;
@@ -282,19 +289,87 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           </div>
 
           <SectionTitle>Base image</SectionTitle>
-          <div className="flex gap-2">
-            <input
-              aria-label="Base image filename"
-              className="mono min-w-0 flex-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-[12px] dark:border-neutral-700 dark:bg-neutral-800"
-              value={imageName ?? node.image ?? ""}
-              placeholder="e.g. alpine-virt.qcow2"
-              onChange={(e) => setImageName(e.target.value)}
-            />
-            <Button size="sm" variant="secondary" onPress={() => void act(async () => { await api.patchNode(node.uid, { image: imageName ?? "" }); setImageName(null); }, "Base image updated")}>
-              Save
-            </Button>
+          <Select
+            className="w-full"
+            aria-label="Base image"
+            value={node.image || "__none__"}
+            onChange={(v) => {
+              const name = String(v ?? "");
+              void act(() => api.patchNode(node.uid, { image: name === "__none__" ? "" : name }), "Base image updated");
+            }}
+          >
+            <Select.Trigger>
+              <Select.Value />
+              <Select.Indicator />
+            </Select.Trigger>
+            <Select.Popover>
+              <ListBox>
+                <ListBox.Item id="__none__" textValue="No base image">
+                  No base image
+                  <ListBox.ItemIndicator />
+                </ListBox.Item>
+                {(node.image && !baseImages.some((b) => b.name === node.image)
+                  ? [{ name: node.image, size: 0 }, ...baseImages]
+                  : baseImages
+                ).map((b) => (
+                  <ListBox.Item key={b.name} id={b.name} textValue={b.name}>
+                    <span className="mono">{b.name}</span>
+                    {b.size ? <span className="text-neutral-400"> · {fmtBytes(b.size)}</span> : null}
+                    <ListBox.ItemIndicator />
+                  </ListBox.Item>
+                ))}
+              </ListBox>
+            </Select.Popover>
+          </Select>
+          <p className="mt-1 text-[11px] text-neutral-400">Images live on the host. Upload new ones in Config &gt; Base images.</p>
+
+          <SectionTitle>Disks</SectionTitle>
+          <div className="space-y-1.5">
+            {disks.length === 0 ? (
+              <p className="text-[12px] text-neutral-400">No disk created yet. The boot disk is created from the base image on first start.</p>
+            ) : disks.map((d) => (
+              <div key={d.name} className="rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-800/60">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="mono truncate text-[12px] font-medium">{d.name}</span>
+                  {d.is_boot_disk ? <Chip size="sm" variant="soft">boot</Chip> : null}
+                </div>
+                <p className="mt-0.5 truncate text-[11px] text-neutral-500">
+                  {fmtBytes(d.size)}{d.backing_file ? ` · backing ${d.backing_file.split("/").pop()}` : ""}
+                </p>
+              </div>
+            ))}
+            <div className="flex items-center gap-2 pt-0.5">
+              <span title="Multi-disk support is a planned feature">
+                <Button size="sm" variant="secondary" className="rounded-full" isDisabled>
+                  Add new disk
+                </Button>
+              </span>
+              <Chip size="sm" variant="soft" color="warning">next feature</Chip>
+            </div>
+            <p className="text-[11px] leading-relaxed text-neutral-400">Node disks are per-node overlays on the base image and are removed together with the node.</p>
           </div>
-          <p className="mt-1 text-[11px] text-neutral-400">Upload new images in Config &gt; Base images, then set the filename here.</p>
+
+          <SectionTitle>Boot priority</SectionTitle>
+          <Select
+            className="w-full"
+            aria-label="Boot priority"
+            value={node.boot_priority || "disk"}
+            onChange={(v) => void act(() => api.patchNode(node.uid, { boot_priority: String(v ?? "disk") }), "Boot priority saved")}
+          >
+            <Select.Trigger>
+              <Select.Value />
+              <Select.Indicator />
+            </Select.Trigger>
+            <Select.Popover>
+              <ListBox>
+                <ListBox.Item id="disk" textValue="Hard disk first">Hard disk first<ListBox.ItemIndicator /></ListBox.Item>
+                <ListBox.Item id="cd" textValue="CD-ROM first">CD-ROM first<ListBox.ItemIndicator /></ListBox.Item>
+                <ListBox.Item id="network" textValue="Network boot first">Network boot first<ListBox.ItemIndicator /></ListBox.Item>
+                <ListBox.Item id="menu" textValue="Boot menu">Boot menu<ListBox.ItemIndicator /></ListBox.Item>
+              </ListBox>
+            </Select.Popover>
+          </Select>
+          <p className="mt-1 text-[11px] text-neutral-400">Saved now; applied when multi-disk boot support lands.</p>
 
           {node.type === "passive" ? (
             <>

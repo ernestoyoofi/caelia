@@ -40,6 +40,7 @@ type Node struct {
 	Profile        string   `json:"profile"`
 	ProfileVersion string   `json:"profile_version,omitempty"`
 	Image          string   `json:"image,omitempty"`
+	BootPriority   string   `json:"boot_priority,omitempty"` // disk|cd|network|menu (persisted, applied by multi-disk feature)
 	Firmware       string   `json:"firmware"` // bios|uefi
 	Machine        string   `json:"machine"`  // pc|q35
 	NICModel       string   `json:"nic_model"`

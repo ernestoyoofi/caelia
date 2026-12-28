@@ -20,6 +20,7 @@ export interface CaeliaNode {
   profile: string;
   profile_version?: string;
   image?: string;
+  boot_priority?: string;
   firmware: string;
   machine: string;
   nic_model: string;
