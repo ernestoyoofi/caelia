@@ -112,7 +112,13 @@ export default function App() {
         try {
           const msg = JSON.parse(String(e.data));
           if (msg.type === "snapshot") {
-            setWorkspace(msg.workspace);
+            // Merge defensively: keep profiles/host from REST if a snapshot lacks them.
+            const prev = useStore.getState().workspace;
+            setWorkspace({
+              ...msg.workspace,
+              profiles: msg.workspace.profiles ?? prev?.profiles ?? [],
+              host: msg.workspace.host ?? prev?.host,
+            });
           } else if (msg.type === "telemetry") {
             const st = useStore.getState();
             st.setTelemetry(msg.uid, msg.telemetry);
@@ -348,26 +354,39 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         id: n.uid,
         type: n.type === "passive" ? "passive" : "vm",
         position: { x: n.position.x, y: n.position.y },
-        selected: rfSelected.includes(n.uid) || undefined,
         data: { node: n, connected: conn },
       });
     }
-    return { nodeList, edgeList };
-    // rfSelected intentionally excluded: selection is owned by React Flow state
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Signature over ids + positions + serialized payloads. Sync effects below
+    // skip work when it is unchanged, and node/edge objects keep their identity
+    // between refreshes. Recreating them mid-drag (connection drag included)
+    // makes React Flow loop internally (React error #185).
+    const sig = JSON.stringify({
+      n: nodeList.map((n) => [n.id, n.type, n.position, n.data]),
+      e: edgeList.map((e) => [e.id, e.source, e.target, e.sourceHandle, e.targetHandle, e.data]),
+    });
+    return { nodeList, edgeList, sig };
   }, [ws]);
 
+  const lastSig = useRef("");
   useEffect(() => {
+    if (derived.sig === lastSig.current) return;
+    lastSig.current = derived.sig;
     if (!dragging.current) {
       setNodes((prev) => {
-        // preserve live positions while React Flow owns them between refreshes
-        const pos = new Map(prev.map((n) => [n.id, n.position]));
-        return derived.nodeList.map((n) => (pos.has(n.id) && !dragging.current ? { ...n, position: pos.get(n.id)! } : n));
+        const prevById = new Map(prev.map((n) => [n.id, n]));
+        return derived.nodeList.map((n) => {
+          const old = prevById.get(n.id);
+          if (!old) return n;
+          // Reuse the previous object (and its live position) when only
+          // unrelated fields changed; React Flow keeps working on it.
+          const sameData = JSON.stringify(old.data) === JSON.stringify(n.data);
+          return sameData ? { ...old, position: old.position } : { ...n, position: old.position };
+        });
       });
     }
-  }, [derived, setNodes]);
-
-  useEffect(() => { setEdges(derived.edgeList); }, [derived, setEdges]);
+    setEdges(derived.edgeList);
+  }, [derived, setNodes, setEdges]);
 
   const onConnect = useCallback(
     async (c: Connection) => {

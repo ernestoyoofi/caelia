@@ -125,10 +125,11 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
 
   return (
     <motion.aside
-      initial={{ x: 48, opacity: 0 }}
-      animate={{ x: 0, opacity: 1 }}
-      transition={{ duration: 0.22, ease: "easeOut" }}
-      className="fixed right-3 top-16 z-30 flex max-h-[calc(100vh-6.5rem)] w-[384px] max-w-[94vw] flex-col rounded-2xl border border-neutral-200/70 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      initial={{ x: 440 }}
+      animate={{ x: 0 }}
+      exit={{ x: 440 }}
+      transition={{ type: "spring", damping: 30, stiffness: 300 }}
+      className="fixed right-0 top-0 z-40 flex h-full w-[420px] max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
       aria-label={`Details for ${node.name}`}
     >
       <div className="scroll-thin overflow-y-auto">
@@ -384,10 +385,11 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
 
   return (
     <motion.aside
-      initial={{ x: 48, opacity: 0 }}
-      animate={{ x: 0, opacity: 1 }}
-      transition={{ duration: 0.22, ease: "easeOut" }}
-      className="fixed right-3 top-16 z-30 flex max-h-[calc(100vh-6.5rem)] w-[384px] max-w-[94vw] flex-col rounded-2xl border border-neutral-200/70 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+      initial={{ x: 440 }}
+      animate={{ x: 0 }}
+      exit={{ x: 440 }}
+      transition={{ type: "spring", damping: 30, stiffness: 300 }}
+      className="fixed right-0 top-0 z-40 flex h-full w-[420px] max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
       aria-label="Cable details"
     >
       <div className="scroll-thin overflow-y-auto px-4 py-4 text-[13px]">

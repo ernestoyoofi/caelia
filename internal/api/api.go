@@ -340,20 +340,30 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, c *auth.Cl
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
+// workspacePayload is the single source for both the REST workspace
+// response and the initial WebSocket snapshot (must include profiles/host,
+// otherwise realtime snapshots would strip them in the UI).
+func (s *Server) workspacePayload() map[string]any {
 	name := s.Store.Meta("workspace_name")
 	if name == "" {
 		name = "default"
 	}
 	doc, _ := s.Store.WorkspaceDoc(name)
+	if doc == nil {
+		doc = map[string]any{}
+	}
 	doc["profiles"] = store.Profiles
 	doc["host"] = map[string]any{
 		"cpu_count":  hostCPU(),
-		"qemu":       s.Runner.QemuBinary == "" || true,
+		"qemu":       true,
 		"kvm":        fileExists("/dev/kvm"),
 		"networking": fileExists("/dev/net/tun"),
 	}
-	writeJSON(w, 200, doc)
+	return doc
+}
+
+func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, s.workspacePayload())
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -405,6 +415,8 @@ type createNodeReq struct {
 	Profile        string          `json:"profile"`
 	Name           string          `json:"name,omitempty"`
 	Image          string          `json:"image,omitempty"`
+	Machine        string          `json:"machine,omitempty"`  // pc|q35 override
+	Firmware       string          `json:"firmware,omitempty"` // bios|uefi override
 	CPU            int             `json:"cpu,omitempty"`
 	RAMMB          int             `json:"ram_mb,omitempty"`
 	CustomQemuOpts string          `json:"custom_qemu_opts,omitempty"`
@@ -447,6 +459,20 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Image != "" {
 		n.Image = req.Image
+	}
+	if req.Machine != "" {
+		if req.Machine != "pc" && req.Machine != "q35" {
+			writeErr(w, 400, "machine must be pc or q35")
+			return
+		}
+		n.Machine = req.Machine
+	}
+	if req.Firmware != "" {
+		if req.Firmware != "bios" && req.Firmware != "uefi" {
+			writeErr(w, 400, "firmware must be bios or uefi")
+			return
+		}
+		n.Firmware = req.Firmware
 	}
 	if !prof.Locked {
 		if req.CPU > 0 {
@@ -1194,11 +1220,9 @@ func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
 	defer c.CloseNow()
 	ch := s.Hub.Subscribe()
 	defer s.Hub.Unsubscribe(ch)
-	// initial snapshot
-	if doc, err := s.Store.WorkspaceDoc(s.Store.Meta("workspace_name")); err == nil {
-		b, _ := json.Marshal(map[string]any{"type": "snapshot", "workspace": doc})
-		_ = c.Write(r.Context(), websocket.MessageText, b)
-	}
+	// initial snapshot (same payload as GET /api/workspace, incl. profiles)
+	b, _ := json.Marshal(map[string]any{"type": "snapshot", "workspace": s.workspacePayload()})
+	_ = c.Write(r.Context(), websocket.MessageText, b)
 	for {
 		select {
 		case <-r.Context().Done():
