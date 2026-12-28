@@ -7,6 +7,10 @@ import { api, ttyWsUrl } from "../api";
 import { useStore } from "../store";
 import type { ArchiveInfo, Profile } from "../types";
 
+// Stable empty array: a fresh [] literal from a Zustand selector would
+// look like new state on every render and loop (React error #185).
+const EMPTY_PROFILES: Profile[] = [];
+
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
@@ -21,7 +25,7 @@ const inputCls = "w-full rounded-lg border border-neutral-200 px-2.5 py-2 text-[
 export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> }) {
   const open = useStore((s) => s.createOpen);
   const setOpen = useStore((s) => s.setCreateOpen);
-  const profiles = useStore((s) => s.workspace?.profiles ?? []);
+  const profiles = useStore((s) => s.workspace?.profiles ?? EMPTY_PROFILES);
   const toast = useStore((s) => s.toast);
   const [profileId, setProfileId] = useState<string>("");
   const [name, setName] = useState("");
