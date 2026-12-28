@@ -8,7 +8,7 @@ require (
 	filippo.io/age v1.2.1
 	github.com/coder/websocket v1.8.14
 	github.com/gofrs/uuid/v5 v5.4.0
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.4.0
 	golang.org/x/crypto v0.46.0
 	modernc.org/sqlite v1.44.3
 )
