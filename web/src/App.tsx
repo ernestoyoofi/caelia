@@ -57,10 +57,18 @@ export default function App() {
     }
   }, [setWorkspace, setError]);
 
-  // session check
+  const [setupNeeded, setSetupNeeded] = useState<boolean | null>(null);
+
+  // session check (first-run setup takes precedence over login)
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      try {
+        const st = await api.setupStatus();
+        if (cancelled) return;
+        setSetupNeeded(st.needed);
+        if (st.needed) { setLoading(false); return; }
+      } catch { /* status check gagal, lanjut ke sesi normal */ }
       try {
         const me = await api.me();
         if (!cancelled) { setUser(me.username); }
@@ -120,6 +128,10 @@ export default function App() {
     return () => { closed = true; clearTimeout(retry); wsRef.current?.close(); };
   }, [user, refresh, setWorkspace, toast]);
 
+  if (setupNeeded) {
+    return <Setup onOk={(u) => { setSetupNeeded(false); setUser(u); }} />;
+  }
+
   if (!user) {
     if (loading && getToken()) {
       return (
@@ -158,6 +170,73 @@ export default function App() {
       <ArchivesModal onChanged={refresh} />
       <TerminalModal />
     </div>
+  );
+}
+
+function Setup({ onOk }: { onOk: (u: string) => void }) {
+  const [key, setKey] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setErr("");
+    if (password !== confirm) { setErr("Konfirmasi password tidak sama."); return; }
+    if (password.length < 8) { setErr("Password minimal 8 karakter."); return; }
+    setBusy(true);
+    try {
+      const r = await api.setup(key, username, password);
+      setToken(r.token);
+      onOk(r.username);
+    } catch (e: any) {
+      setErr(e instanceof ApiError && e.status === 429 ? e.message : "Setup gagal. Periksa setup key, username (min. 3 karakter), dan password (min. 8 karakter).");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <main className="flex h-full items-center justify-center px-4">
+      <form
+        className="w-full max-w-[380px] rounded-2xl bg-white p-6 shadow-xl"
+        onSubmit={(e) => { e.preventDefault(); void submit(); }}
+      >
+        <h1 className="text-xl font-bold">Setup Pertama Caelia</h1>
+        <p className="mb-4 mt-1 text-[13px] leading-relaxed text-neutral-500">
+          Belum ada akun di server ini. Masukkan <b>setup key</b> dari operator server
+          (variabel <span className="mono">CAELIA_SETUP_KEY</span> di backend, atau yang tercetak
+          sekali di log server), lalu tentukan username dan password kamu.
+          Setelah setup selesai, halaman ini tidak akan muncul lagi.
+        </p>
+        <div className="space-y-3">
+          <TextField aria-label="Setup key">
+            <Label>Setup key (dari backend)</Label>
+            <Input value={key} onChange={(e) => setKey((e.target as HTMLInputElement).value)} autoComplete="off" />
+          </TextField>
+          <TextField aria-label="Username baru">
+            <Label>Username baru</Label>
+            <Input value={username} onChange={(e) => setUsername((e.target as HTMLInputElement).value)} autoComplete="username" />
+          </TextField>
+          <TextField aria-label="Password baru">
+            <Label>Password baru (min. 8 karakter)</Label>
+            <Input type="password" value={password} onChange={(e) => setPassword((e.target as HTMLInputElement).value)} autoComplete="new-password" />
+          </TextField>
+          <TextField aria-label="Konfirmasi password">
+            <Label>Konfirmasi password</Label>
+            <Input type="password" value={confirm} onChange={(e) => setConfirm((e.target as HTMLInputElement).value)} autoComplete="new-password" />
+          </TextField>
+          {err ? <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-700">{err}</p> : null}
+          <Button className="w-full" type="submit" isDisabled={busy || !key || !username || !password || !confirm}>
+            {busy ? "Menyimpan..." : "Selesaikan setup"}
+          </Button>
+          <p className="text-[11px] leading-relaxed text-neutral-400">
+            Percobaan setup key yang salah dibatasi seperti login: 5 kali per menit, 20 kali per 5 menit per perangkat.
+          </p>
+        </div>
+      </form>
+    </main>
   );
 }
 

@@ -30,7 +30,7 @@ func TestLoginRateLimitAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.DB().Close()
-	svc := New(st, []byte("test-secret-at-least-16-bytes"))
+	svc, _ := New(st, []byte("test-secret-at-least-16-bytes"), "test-setup-key")
 	if err := st.SetUser("admin", mustHash(t, "pw123456")); err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +60,36 @@ func TestLoginRateLimitAndRevocation(t *testing.T) {
 		t.Fatal("token still valid after logout revocation")
 	}
 	_ = time.Now()
+}
+
+func TestSetupFlow(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.DB().Close()
+	svc, generated := New(st, []byte("test-secret-at-least-16-bytes"), "")
+	if generated == "" {
+		t.Fatal("expected a generated setup key")
+	}
+	if !svc.SetupNeeded() {
+		t.Fatal("setup should be needed on empty store")
+	}
+	if err := svc.Setup("admin", "password123", "wrong-key"); err == nil {
+		t.Fatal("wrong setup key accepted")
+	}
+	if err := svc.Setup("admin", "password123", generated); err != nil {
+		t.Fatalf("setup with generated key: %v", err)
+	}
+	if svc.SetupNeeded() {
+		t.Fatal("setup still needed after completion")
+	}
+	if err := svc.Setup("other", "password123", generated); err != ErrSetupDone {
+		t.Fatalf("second setup: got %v, want ErrSetupDone", err)
+	}
+	if _, _, err := svc.Login("admin", "password123", "9.9.9.9"); err != nil {
+		t.Fatalf("login after setup: %v", err)
+	}
 }
 
 func mustHash(t *testing.T, pw string) string {

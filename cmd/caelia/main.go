@@ -63,24 +63,16 @@ func main() {
 	if len(secret) < 16 {
 		secret = []byte(secretHex)
 	}
-	authSvc := auth.New(st, secret)
-
-	setupUser := env("CAELIA_SETUP_USER", "admin")
-	setupPass := os.Getenv("CAELIA_SETUP_PASSWORD")
-	generated := false
-	if setupPass == "" && st.UserHash(setupUser) == "" {
-		b := make([]byte, 12)
-		_, _ = rand.Read(b)
-		setupPass = hex.EncodeToString(b)
-		generated = true
-	}
-	if setupPass != "" {
-		if err := authSvc.EnsureUser(setupUser, setupPass); err != nil {
-			logger.Error("seed user", "error", err)
-			os.Exit(1)
-		}
-		if generated {
-			logger.Warn("password setup digenerate (set CAELIA_SETUP_PASSWORD untuk eksplisit)", "username", setupUser, "password", setupPass)
+	// First-run setup happens in the browser: the backend only holds a
+	// setup key (env CAELIA_SETUP_KEY, or a generated one printed once in
+	// the log). The setup form on the frontend must present this key to
+	// create the single user. No username/password is seeded from env.
+	authSvc, generatedKey := auth.New(st, secret, os.Getenv("CAELIA_SETUP_KEY"))
+	if authSvc.SetupNeeded() {
+		if generatedKey != "" {
+			logger.Warn("setup pertama belum dilakukan: buka UI lalu masukkan setup key ini", "setup_key", generatedKey)
+		} else {
+			logger.Info("setup pertama belum dilakukan: buka UI dan masukkan CAELIA_SETUP_KEY yang Anda atur")
 		}
 	}
 	if st.Meta("workspace_name") == "" {

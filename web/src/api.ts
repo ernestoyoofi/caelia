@@ -34,6 +34,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => req<{ status: string }>("/api/health"),
   me: () => req<{ username: string }>("/api/auth/me"),
+  setupStatus: () => req<{ needed: boolean }>("/api/auth/setup/status"),
+  setup: (setupKey: string, username: string, password: string) =>
+    req<{ token: string; username: string }>("/api/auth/setup", {
+      method: "POST",
+      body: JSON.stringify({ setup_key: setupKey, username, password }),
+    }),
   login: (username: string, password: string) =>
     req<{ token: string; username: string; expires_at: string }>("/api/auth/login", {
       method: "POST",

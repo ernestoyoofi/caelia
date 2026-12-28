@@ -108,6 +108,10 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"status": "ok", "time": time.Now().UTC().Format(time.RFC3339)})
 	})
+	mux.HandleFunc("GET /api/auth/setup/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]any{"needed": s.Auth.SetupNeeded()})
+	})
+	mux.HandleFunc("POST /api/auth/setup", s.handleSetup)
 	mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	mux.HandleFunc("POST /api/auth/logout", s.withAuth(s.handleLogout))
 	mux.HandleFunc("GET /api/auth/me", s.withAuth(func(w http.ResponseWriter, r *http.Request, c *auth.Claims) {
@@ -288,6 +292,41 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: "caelia_token", Value: token, Path: "/", HttpOnly: true,
 		Expires: exp, SameSite: http.SameSiteLaxMode})
 	writeJSON(w, 200, map[string]any{"token": token, "expires_at": exp.Format(time.RFC3339), "username": req.Username})
+}
+
+func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SetupKey string `json:"setup_key"`
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "body tidak valid")
+		return
+	}
+	ip := clientIP(r)
+	if s.Auth.RateLimited("__setup__", ip, time.Now().UTC()) {
+		writeErr(w, 429, "terlalu banyak percobaan setup, coba lagi nanti")
+		return
+	}
+	if err := s.Auth.Setup(req.Username, req.Password, req.SetupKey); err != nil {
+		if err == auth.ErrSetupDone {
+			writeErr(w, 409, err.Error())
+			return
+		}
+		s.Store.RecordLoginAttempt("__setup__", ip)
+		writeErr(w, 401, "setup key salah atau data tidak valid")
+		return
+	}
+	s.Emit("setup_done", "", "setup pertama selesai untuk user "+req.Username)
+	token, exp, err := s.Auth.Login(req.Username, req.Password, ip)
+	if err != nil {
+		writeJSON(w, 201, map[string]any{"username": req.Username})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: "caelia_token", Value: token, Path: "/", HttpOnly: true,
+		Expires: exp, SameSite: http.SameSiteLaxMode})
+	writeJSON(w, 201, map[string]any{"token": token, "expires_at": exp.Format(time.RFC3339), "username": req.Username})
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, c *auth.Claims) {

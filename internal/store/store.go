@@ -449,6 +449,12 @@ func (s *Store) UserHash(username string) string {
 	return h
 }
 
+func (s *Store) HasAnyUser() bool {
+	var c int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&c)
+	return c > 0
+}
+
 func (s *Store) SetUser(username, hash string) error {
 	_, err := s.db.Exec(`INSERT INTO users(username,pass_hash) VALUES(?,?) ON CONFLICT(username) DO UPDATE SET pass_hash=excluded.pass_hash`, username, hash)
 	return err

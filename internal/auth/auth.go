@@ -5,7 +5,10 @@ package auth
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -94,11 +97,54 @@ func splitHash(s string) (salt, hash string, ok bool) {
 }
 
 type Service struct {
-	store  *store.Store
-	secret []byte
+	store        *store.Store
+	secret       []byte
+	setupKeyHash [32]byte // sha256 of the first-run setup key
 }
 
-func New(st *store.Store, secret []byte) *Service { return &Service{store: st, secret: secret} }
+// New creates the service. setupKey comes from the environment
+// (CAELIA_SETUP_KEY); when empty a random key is generated for this boot
+// and returned so main can print it once in the server log. The key is
+// only ever compared by hash and stops working once the single user is
+// created through the setup endpoint.
+func New(st *store.Store, secret []byte, setupKey string) (*Service, string) {
+	generated := ""
+	if setupKey == "" {
+		b := make([]byte, 24)
+		_, _ = rand.Read(b)
+		generated = hex.EncodeToString(b)
+		setupKey = generated
+	}
+	return &Service{store: st, secret: secret, setupKeyHash: sha256.Sum256([]byte(setupKey))}, generated
+}
+
+// SetupNeeded reports whether the first-run setup still has to happen.
+func (a *Service) SetupNeeded() bool { return !a.store.HasAnyUser() }
+
+var ErrSetupDone = errors.New("setup sudah selesai")
+
+// Setup creates the single user when (and only when) no user exists yet and
+// the caller presents the setup key. Attempts are rate-limited by the caller.
+func (a *Service) Setup(username, password, key string) error {
+	if !a.SetupNeeded() {
+		return ErrSetupDone
+	}
+	got := sha256.Sum256([]byte(key))
+	if subtle.ConstantTimeCompare(got[:], a.setupKeyHash[:]) != 1 {
+		return ErrBadCredentials
+	}
+	if len(username) < 3 {
+		return errors.New("username minimal 3 karakter")
+	}
+	if len(password) < 8 {
+		return errors.New("password minimal 8 karakter")
+	}
+	h, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	return a.store.SetUser(username, h)
+}
 
 func (a *Service) RateLimited(username, ip string, now time.Time) bool {
 	if a.store.LoginAttemptsSince(username, ip, now.Add(-time.Minute)) >= 5 {

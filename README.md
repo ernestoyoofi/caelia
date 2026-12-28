@@ -22,8 +22,9 @@ Ringkasan: dua varian image di GHCR (`ghcr.io/ernestoyoofi/caelia`):
 
 ```bash
 cd docker
-CAELIA_SETUP_PASSWORD=ganti-dengan-password-kuat docker compose up -d
-# buka http://localhost:8080
+CAELIA_SETUP_KEY=ganti-dengan-kunci-setup-kuat docker compose up -d
+# buka http://localhost:8080, selesaikan setup pertama dengan kunci tersebut
+# (bila CAELIA_SETUP_KEY kosong, key digenerate dan tercetak di log container)
 ```
 
 Container membutuhkan akses host: `/dev/kvm`, `/dev/net/tun`, dan kapabilitas
@@ -32,9 +33,9 @@ Container membutuhkan akses host: `/dev/kvm`, `/dev/net/tun`, dan kapabilitas
 ## Menjalankan (Development)
 
 ```bash
-# backend
-export CAELIA_SETUP_USER=admin CAELIA_SETUP_PASSWORD=password-dev
-go run ./cmd/caelia            # http://localhost:8080
+# backend (setup key boleh kosong: key digenerate dan tercetak di log)
+export CAELIA_SETUP_KEY=dev-setup-key
+go run ./cmd/caelia            # http://localhost:8080, selesaikan setup di UI
 
 # frontend (terminal lain)
 cd web
@@ -65,8 +66,7 @@ GitHub Actions (`.github/workflows/`):
 | `CAELIA_WEB_DIR` | `web/dist` | Folder static frontend hasil build |
 | `CAELIA_BASE_DIR` | `base-images` | Folder base image `qcow2` read-only |
 | `CAELIA_QEMU` | `qemu-system-x86_64` | Binary QEMU |
-| `CAELIA_SETUP_USER` | `admin` | User awal (hanya saat database kosong) |
-| `CAELIA_SETUP_PASSWORD` | digenerate | Password awal; dicetak sekali di log bila digenerate |
+| `CAELIA_SETUP_KEY` | digenerate (di log) | Kunci setup pertama: wajib dimasukkan di form setup frontend untuk membuat akun pertama. Setelah akun dibuat, key tidak berlaku lagi |
 | `CAELIA_JWT_SECRET` | disimpan di DB | Secret JWT (hex) |
 
 ## Status Implementasi
