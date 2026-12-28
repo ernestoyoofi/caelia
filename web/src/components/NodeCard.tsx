@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { Handle, Position, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
 import { motion } from "framer-motion";
 import { Chip } from "@heroui/react";
@@ -186,13 +186,100 @@ PassiveNode.displayName = "PassiveNode";
 
 export const RackNode = memo(({ data, selected }: NodeProps) => {
   const rack = (data as any).rack;
+  const toast = useStore((s) => s.toast);
+  const setWorkspace = useStore((s) => s.setWorkspace);
+  const [open, setOpen] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(rack.name);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const refresh = async () => setWorkspace(await api.workspace());
+  const act = async (fn: () => Promise<unknown>, okMsg?: string) => {
+    try {
+      await fn();
+      if (okMsg) toast(okMsg, "success");
+      await refresh();
+    } catch (e: any) {
+      toast(e.message, "error");
+    }
+    setOpen(false);
+    setRenaming(false);
+    setConfirmDelete(false);
+  };
+  const itemCls = "flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] hover:bg-neutral-100 dark:hover:bg-neutral-800";
+
   return (
-    <div className="rack-node size-full" style={selected ? { outline: "1.5px solid currentColor" } : undefined}>
-      <div className="flex items-center gap-2 px-3 pt-2">
-        <Ellipsis className="size-4 text-neutral-400" aria-hidden />
+    <div className="rack-node relative size-full" style={selected ? { outline: "1.5px solid currentColor" } : undefined}>
+      <div className="flex items-center gap-1.5 px-3 pt-2">
+        <button
+          type="button"
+          aria-label={`Actions for rack ${rack.name}`}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          className="cursor-pointer rounded-md p-1 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+        >
+          <Ellipsis className="size-4" aria-hidden />
+        </button>
         <span className="text-[12px] font-semibold">{rack.name}</span>
         <span className="text-[10px] opacity-60">{rack.node_ids.length} nodes</span>
       </div>
+      {open ? (
+        <motion.div
+          initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.12 }}
+          className="absolute left-2 top-9 z-50 w-56 rounded-2xl border border-neutral-200/80 bg-white p-1.5 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+          role="menu" aria-label={`Rack ${rack.name} actions`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {renaming ? (
+            <div className="space-y-1.5 p-1.5">
+              <input
+                aria-label="Rack name"
+                autoFocus
+                className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) void act(() => api.renameRack(rack.id, name.trim()), "Rack renamed"); }}
+              />
+              <div className="flex gap-1.5">
+                <button type="button" className={`${itemCls} justify-center bg-neutral-900 text-white hover:bg-neutral-700 dark:bg-white dark:text-neutral-900`} onClick={() => { if (name.trim()) void act(() => api.renameRack(rack.id, name.trim()), "Rack renamed"); }}>Save name</button>
+                <button type="button" className={`${itemCls} justify-center`} onClick={() => { setRenaming(false); setName(rack.name); }}>Cancel</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button type="button" role="menuitem" className={itemCls} onClick={() => { setRenaming(true); setName(rack.name); }}>Rename</button>
+              <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.batchPower(rack.node_ids, "start"), `Turned on ${rack.node_ids.length} nodes`)}>Turn on all</button>
+              <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.batchPower(rack.node_ids, "shutdown"), `Shut down ${rack.node_ids.length} nodes`)}>Shutdown all</button>
+              <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.batchPower(rack.node_ids, "force_off"), `Cut power to ${rack.node_ids.length} nodes`)}>Cut power all</button>
+              <div className="mx-2 my-1 h-px bg-neutral-100 dark:bg-neutral-800" />
+              <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.ungroupRack(rack.id), "Group released, nodes kept")}>Ungroup</button>
+              <button
+                type="button" role="menuitem"
+                className={`${itemCls} ${confirmDelete ? "bg-red-50 font-semibold text-red-700 dark:bg-red-950/50 dark:text-red-200" : "text-red-600"}`}
+                onClick={() => {
+                  if (!confirmDelete) { setConfirmDelete(true); return; }
+                  void act(async () => {
+                    const wsNow = await api.workspace();
+                    for (const uid of rack.node_ids) {
+                      const n = wsNow.nodes.find((x: any) => x.uid === uid);
+                      if (n && (n.observed_state === "running" || n.observed_state === "paused")) {
+                        await api.power(uid, "force_off").catch(() => undefined);
+                      }
+                      await api.deleteNode(uid).catch(() => undefined);
+                    }
+                    await api.ungroupRack(rack.id).catch(() => undefined);
+                  }, "Group and its nodes deleted");
+                }}
+              >
+                {confirmDelete ? "Click again to delete rack and nodes" : "Delete group"}
+              </button>
+            </>
+          )}
+        </motion.div>
+      ) : null}
     </div>
   );
 });

@@ -237,6 +237,28 @@ func (s *Server) handleGroupRack(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "node_uids is required")
 		return
 	}
+	// Detach these nodes from any previous rack first (and drop racks that
+	// become empty), so a node never belongs to two groups at once.
+	if existing, err := s.Store.Racks(); err == nil {
+		for _, rk := range existing {
+			keep := rk.NodeIDs[:0]
+			changed := false
+			for _, nid := range rk.NodeIDs {
+				inNew := false
+				for _, id := range raw.NodeIDs {
+					if id == nid { inNew = true; break }
+				}
+				if inNew { changed = true } else { keep = append(keep, nid) }
+			}
+			if !changed { continue }
+			if len(keep) == 0 {
+				_ = s.Store.DeleteRack(rk.ID)
+			} else {
+				rk.NodeIDs = keep
+				_ = s.Store.SaveRack(&rk)
+			}
+		}
+	}
 	id := "rack-" + uuid.Must(uuid.NewV7()).String()[:8]
 	name := raw.Name
 	if name == "" {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Button, Chip } from "@heroui/react";
+import { Button, Checkbox, Chip, Label, ListBox, Select } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
 import CirclePause from "@gravity-ui/icons/CirclePause";
 import TrashBin from "@gravity-ui/icons/TrashBin";
@@ -43,6 +43,19 @@ function ResizeHandle({ onDown }: { onDown: (e: React.PointerEvent) => void }) {
     />
   );
 }
+
+const MEDIA_OPTIONS: [string, string][] = [
+  ["cat5-100m", "Cat5 · 100M"],
+  ["cat5e-1g", "Cat5e · 1G"],
+  ["cat6-1g", "Cat6 · 1G"],
+  ["cat6a-10g", "Cat6A · 10G"],
+  ["cat7-10g", "Cat7 · 10G"],
+  ["sfp-1g", "SFP-1G (fiber)"],
+  ["sfp+-10g-lr", "SFP+-10G LR (fiber)"],
+  ["double-sfp", "Double SFP"],
+  ["dsl-asym", "DSL asymmetric"],
+  ["cable-asym", "Cable asymmetric"],
+];
 
 function fmtBytes(n?: number): string {
   if (!n) return "0 B";
@@ -280,21 +293,27 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           {node.type === "passive" ? (
             <>
               <SectionTitle>Media</SectionTitle>
-              <select
+              <Select
+                className="w-full"
                 aria-label="Media profile"
-                className="w-full cursor-pointer rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800"
                 value={node.media_profile ?? "cat6-1g"}
-                onChange={(e) => void act(() => api.patchNode(node.uid, { media_profile: e.target.value }), "Media updated")}
+                onChange={(v) => void act(() => api.patchNode(node.uid, { media_profile: String(v ?? "cat6-1g") }), "Media updated")}
               >
-                <option value="cat5-100m">Cat5 · 100M</option>
-                <option value="cat5e-1g">Cat5e · 1G</option>
-                <option value="cat6-1g">Cat6 · 1G</option>
-                <option value="cat6a-10g">Cat6A · 10G</option>
-                <option value="sfp-1g">SFP-1G (fiber)</option>
-                <option value="sfp+-10g-lr">SFP+-10G LR (fiber)</option>
-                <option value="dsl-asym">DSL asymmetric</option>
-                <option value="cable-asym">Cable asymmetric</option>
-              </select>
+                <Select.Trigger>
+                  <Select.Value />
+                  <Select.Indicator />
+                </Select.Trigger>
+                <Select.Popover>
+                  <ListBox>
+                    {MEDIA_OPTIONS.map(([id, label]) => (
+                      <ListBox.Item key={id} id={id} textValue={label}>
+                        {label}
+                        <ListBox.ItemIndicator />
+                      </ListBox.Item>
+                    ))}
+                  </ListBox>
+                </Select.Popover>
+              </Select>
             </>
           ) : null}
 
@@ -455,16 +474,27 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
         <div className="mt-4 space-y-3">
           <label className="block">
             <span className="mb-1 block text-[12px] text-neutral-500">Media / cable profile</span>
-            <select className="w-full cursor-pointer rounded-lg border border-neutral-200 px-2 py-1.5 dark:border-neutral-700 dark:bg-neutral-800" value={media.profile} onChange={(e) => setMedia({ ...media, profile: e.target.value })}>
-              <option value="cat5-100m">Cat5 · 100M</option>
-              <option value="cat5e-1g">Cat5e · 1G</option>
-              <option value="cat6-1g">Cat6 · 1G</option>
-              <option value="cat6a-10g">Cat6A · 10G</option>
-              <option value="cat7-10g">Cat7 · 10G</option>
-              <option value="sfp-1g">SFP-1G</option>
-              <option value="sfp+-10g-lr">SFP+-10G LR</option>
-              <option value="double-sfp">Double SFP</option>
-            </select>
+<Select
+              className="w-full"
+              aria-label="Media or cable profile"
+              value={media.profile}
+              onChange={(v) => setMedia({ ...media, profile: String(v ?? "cat6-1g") })}
+            >
+              <Select.Trigger>
+                <Select.Value />
+                <Select.Indicator />
+              </Select.Trigger>
+              <Select.Popover>
+                <ListBox>
+                  {MEDIA_OPTIONS.map(([id, label]) => (
+                    <ListBox.Item key={id} id={id} textValue={label}>
+                      {label}
+                      <ListBox.ItemIndicator />
+                    </ListBox.Item>
+                  ))}
+                </ListBox>
+              </Select.Popover>
+            </Select>
           </label>
           <NumField label="Rate (Mbps)" value={media.rate_mbps} onChange={(v) => setMedia({ ...media, rate_mbps: v })} />
           <NumField label="Tx (dBm)" step="0.1" value={media.tx_dbm} onChange={(v) => setMedia({ ...media, tx_dbm: v })} />
@@ -481,10 +511,14 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
             Optical margin: <b style={{ color: margin < 0 ? "#c0392b" : margin < 3 ? "#d97706" : "#1a7f37" }}>{margin.toFixed(1)} dB</b>.
             {" "}Below 0 dB the link goes LOS/flapping. Below 3 dB, packet loss grows gradually on this media segment.
           </p>
-          <label className="flex cursor-pointer items-center justify-between rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-800/60">
-            <span>Flapping</span>
-            <input type="checkbox" className="size-4 cursor-pointer accent-neutral-900" checked={media.flapping} onChange={(e) => setMedia({ ...media, flapping: e.target.checked })} />
-          </label>
+          <div className="rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-800/60">
+            <Checkbox isSelected={media.flapping} onChange={(v) => setMedia({ ...media, flapping: v })}>
+              <Checkbox.Content>
+                <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
+                Flapping
+              </Checkbox.Content>
+            </Checkbox>
+          </div>
           <div className="flex gap-2 pb-2">
             <Button size="sm" className="flex-1 rounded-full" onPress={() => void save()}>Save media</Button>
             <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={async () => {
@@ -528,7 +562,7 @@ function SelectionPanel({ uids, onChanged }: { uids: string[]; onChanged: () => 
   const sheet = useSheetResize();
   const [rackName, setRackName] = useState("");
   const nodeUids = uids.filter((id) => ws?.nodes.some((n) => n.uid === id));
-  const rackId = ws?.nodes.find((n) => n.uid === nodeUids[0])?.rack_id;
+  const rackId = ws?.nodes.find((n) => nodeUids.includes(n.uid) && n.rack_id)?.rack_id;
   const rack = ws?.racks.find((r) => r.id === rackId);
 
   const batch = async (action: string) => {

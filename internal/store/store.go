@@ -320,6 +320,12 @@ func (s *Store) DeleteNode(uid string) error {
 			out = append(out, id)
 		}
 		if changed {
+			if len(out) == 0 {
+				// Last member left the rack: remove the empty rack entirely
+				// instead of leaving an empty box on the canvas.
+				_, _ = tx.Exec(`DELETE FROM racks WHERE id=?`, rk.ID)
+				continue
+			}
 			rk.NodeIDs = out
 			b, _ := json.Marshal(rk)
 			_, _ = tx.Exec(`UPDATE racks SET doc=? WHERE id=?`, b, rk.ID)

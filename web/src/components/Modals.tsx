@@ -374,12 +374,28 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                           ) : null}
                           {customMode === mode && mode === "template" ? (
                             <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="space-y-2 overflow-hidden px-1 pt-2">
-                              <select className={`${inputCls} cursor-pointer`} value={templateId} onChange={(e) => setTemplateId(e.target.value)} aria-label="Template profile">
-                                <option value="">Select a template profile...</option>
-                                {profiles.filter((p) => p.type !== "custom").map((p) => (
-                                  <option key={p.id} value={p.id}>{p.label} ({p.type})</option>
-                                ))}
-                              </select>
+                              <Select
+                                className="w-full"
+                                aria-label="Template profile"
+                                placeholder="Select a template profile..."
+                                value={templateId || null}
+                                onChange={(v) => setTemplateId(String(v ?? ""))}
+                              >
+                                <Select.Trigger>
+                                  <Select.Value />
+                                  <Select.Indicator />
+                                </Select.Trigger>
+                                <Select.Popover>
+                                  <ListBox>
+                                    {profiles.filter((p) => p.type !== "custom").map((p) => (
+                                      <ListBox.Item key={p.id} id={p.id} textValue={`${p.label} (${p.type})`}>
+                                        {p.label} <span className="text-neutral-400">({p.type})</span>
+                                        <ListBox.ItemIndicator />
+                                      </ListBox.Item>
+                                    ))}
+                                  </ListBox>
+                                </Select.Popover>
+                              </Select>
                               <textarea className={`${inputCls} mono`} rows={2} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="Extra QEMU options on top of the template (optional)" aria-label="Extra QEMU options" />
                               <Button size="sm" className="rounded-full" isDisabled={!templateId} onPress={() => setStep(2)}>Review configuration</Button>
                             </motion.div>
@@ -413,23 +429,40 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                           {summaryProfile ? <SumRow k="Ports" v={summaryProfile.ports.map((p) => p.ui_label).join(", ") || "none (manual)"} /> : null}
                           {summaryProfile?.locked ? <SumRow k="Hardware lock" v="Locked to this profile. To change ports, create a new node." /> : null}
                         </div>
-                        <div className="mt-3 grid grid-cols-2 gap-2">
-                          <label className="block">
-                            <span className="mb-1 block text-[12px] text-neutral-500">Machine type</span>
-                            <select className={`${inputCls} cursor-pointer`} value={effectiveMachine} onChange={(e) => setMachine(e.target.value)} aria-label="Machine type">
-                              <option value="pc">pc (i440FX)</option>
-                              <option value="q35">q35</option>
-                            </select>
-                          </label>
-                          <label className="block">
-                            <span className="mb-1 block text-[12px] text-neutral-500">Firmware</span>
-                            <select className={`${inputCls} cursor-pointer`} value={effectiveFirmware} onChange={(e) => setFirmware(e.target.value)} aria-label="Firmware">
-                              <option value="bios">BIOS</option>
-                              <option value="uefi">UEFI</option>
-                            </select>
-                          </label>
-                        </div>
-                        <p className="mt-1.5 text-[11px] text-neutral-400">Defaults follow the hardware template. Changing them diverges from the real device.</p>
+                        {summaryProfile ? (
+                          <div className="mt-3 space-y-1 text-[13px]">
+                            <SumRow k="Machine type" v={`${summaryProfile.machine}${summaryProfile.machine === "pc" ? " (i440FX)" : ""}`} />
+                            <SumRow k="Firmware" v={summaryProfile.firmware} />
+                            <SumRow k="NIC model" v={summaryProfile.nic_model || "-"} />
+                            <SumRow k="CPU / RAM" v={`${summaryProfile.cpu} vCPU · ${summaryProfile.ram_mb} MB`} />
+                          </div>
+                        ) : (
+                          <>
+                            <div className="mt-3 grid grid-cols-2 gap-2">
+                              <div>
+                                <Label className="mb-1 block text-[12px] text-neutral-500">Machine type</Label>
+                                <Select className="w-full" aria-label="Machine type" value={effectiveMachine} onChange={(v) => setMachine(String(v ?? "pc"))}>
+                                  <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                                  <Select.Popover><ListBox>
+                                    <ListBox.Item id="pc" textValue="pc (i440FX)">pc (i440FX)<ListBox.ItemIndicator /></ListBox.Item>
+                                    <ListBox.Item id="q35" textValue="q35">q35<ListBox.ItemIndicator /></ListBox.Item>
+                                  </ListBox></Select.Popover>
+                                </Select>
+                              </div>
+                              <div>
+                                <Label className="mb-1 block text-[12px] text-neutral-500">Firmware</Label>
+                                <Select className="w-full" aria-label="Firmware" value={effectiveFirmware} onChange={(v) => setFirmware(String(v ?? "bios"))}>
+                                  <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                                  <Select.Popover><ListBox>
+                                    <ListBox.Item id="bios" textValue="BIOS">BIOS<ListBox.ItemIndicator /></ListBox.Item>
+                                    <ListBox.Item id="uefi" textValue="UEFI">UEFI<ListBox.ItemIndicator /></ListBox.Item>
+                                  </ListBox></Select.Popover>
+                                </Select>
+                              </div>
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-neutral-400">Custom nodes define their own machine. Template hardware keeps its real machine and firmware.</p>
+                          </>
+                        )}
                       </Card.Content>
                     </Card>
 
@@ -473,10 +506,13 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                                   <input className={inputCls} type="password" value={wizPass} onChange={(e) => setWizPass(e.target.value)} placeholder="Password" aria-label="Wizard password" />
                                   <input className={inputCls} value={wizDnsInt} onChange={(e) => setWizDnsInt(e.target.value)} placeholder="Internal DNS (lab.local)" aria-label="Internal DNS" />
                                   <input className={inputCls} value={wizDnsSrv} onChange={(e) => setWizDnsSrv(e.target.value)} placeholder="DNS server (1.1.1.1)" aria-label="DNS server" />
-                                  <select className={`${inputCls} cursor-pointer`} value={wizMode} onChange={(e) => setWizMode(e.target.value)} aria-label="IP mode">
-                                    <option value="static">Static IP</option>
-                                    <option value="dhcp">DHCP</option>
-                                  </select>
+                                  <Select className="w-full" aria-label="IP mode" value={wizMode} onChange={(v) => setWizMode(String(v ?? "static"))}>
+                                    <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                                    <Select.Popover><ListBox>
+                                      <ListBox.Item id="static" textValue="Static IP">Static IP<ListBox.ItemIndicator /></ListBox.Item>
+                                      <ListBox.Item id="dhcp" textValue="DHCP">DHCP<ListBox.ItemIndicator /></ListBox.Item>
+                                    </ListBox></Select.Popover>
+                                  </Select>
                                   <input className={inputCls} value={wizAddr} onChange={(e) => setWizAddr(e.target.value)} placeholder="192.168.1.1/24" aria-label="Static address" />
                                 </motion.div>
                               ) : null}
