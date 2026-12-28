@@ -1,5 +1,5 @@
 import { memo, useState } from "react";
-import { Handle, Position, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
+import { Handle, Position, NodeResizer, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
 import { motion } from "framer-motion";
 import { Chip } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
@@ -210,6 +210,23 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
 
   return (
     <div className="rack-node relative size-full" style={selected ? { outline: "1.5px solid currentColor" } : undefined}>
+      <NodeResizer
+        isVisible={!!selected}
+        minWidth={280}
+        minHeight={190}
+        onResizeEnd={(_, params) => {
+          void (async () => {
+            try {
+              const wsNow = await api.workspace();
+              const cur = wsNow.racks.find((r: any) => r.id === rack.id);
+              if (cur) {
+                await api.rackBounds(rack.id, { x: cur.x, y: cur.y, width: params.width, height: params.height });
+                setWorkspace(await api.workspace());
+              }
+            } catch (e: any) { toast(e.message, "error"); }
+          })();
+        }}
+      />
       <div className="flex items-center gap-1.5 px-3 pt-2">
         <button
           type="button"

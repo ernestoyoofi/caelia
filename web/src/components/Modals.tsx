@@ -127,12 +127,38 @@ function DropBox({ label, hint, accept, onFile }: {
   );
 }
 
+
+function AnimatedHeight({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [h, setH] = useState<number | undefined>(undefined);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setH(el.offsetHeight);
+    const ro = new ResizeObserver(() => setH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <motion.div animate={{ height: h }} transition={{ duration: 0.28, ease: [0.4, 0, 0.2, 1] }} style={{ overflow: "hidden" }}>
+      <div ref={ref}>{children}</div>
+    </motion.div>
+  );
+}
+
+const stepVariants = {
+  enter: (d: number) => ({ x: d > 0 ? 44 : -44, opacity: 0 }),
+  center: { x: 0, opacity: 1 },
+  exit: (d: number) => ({ x: d > 0 ? -44 : 44, opacity: 0 }),
+};
+
 export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> }) {
   const open = useStore((s) => s.createOpen);
   const setOpen = useStore((s) => s.setCreateOpen);
   const profiles = useStore((s) => s.workspace?.profiles ?? EMPTY_PROFILES);
   const toast = useStore((s) => s.toast);
   const [step, setStep] = useState(0);
+  const [direction, setDirection] = useState(1);
   const [category, setCategory] = useState<Category>("compute");
   const [profileId, setProfileId] = useState("");
   const [customMode, setCustomMode] = useState<CustomMode>("blank");
@@ -186,12 +212,14 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
     if (step === 1) {
       // reset the previous option (profile / custom mode choice)
       setProfileId(""); setTemplateId(""); setCustomMode("blank");
+      setDirection(-1);
       setStep(0);
       return;
     }
     // summary step: warn before discarding the configuration
     if (summaryDirty && !confirmReset) { setConfirmReset(true); return; }
     resetSummary();
+    setDirection(-1);
     setStep(1);
   };
 
@@ -251,6 +279,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
       setProfileId("");
       setCustomMode("blank");
     }
+    setDirection(1);
     setStep(1);
   };
 
@@ -271,14 +300,18 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
             className="relative max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-3xl bg-white shadow-2xl dark:bg-neutral-900 dark:text-neutral-100"
           >
             <div className="flex items-center gap-3 px-5 pt-5">
-              <button
-                type="button"
-                aria-label={step === 0 ? "Close" : "Back"}
-                className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-neutral-200 transition hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                onClick={back}
-              >
-                <ArrowLeft className="size-4" />
-              </button>
+              {step > 0 ? (
+                <button
+                  type="button"
+                  aria-label="Back"
+                  className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-neutral-200 transition hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                  onClick={back}
+                >
+                  <ArrowLeft className="size-4" />
+                </button>
+              ) : (
+                <span className="size-9 shrink-0" aria-hidden />
+              )}
               <div className="min-w-0 flex-1">
                 <h2 className="text-[17px] font-semibold tracking-tight">New Node</h2>
                 <p className="text-[12px] text-neutral-400">Step {step + 1} of 3</p>
@@ -289,9 +322,10 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
             </div>
 
             <div className="px-5 pb-6 pt-3">
-              <AnimatePresence mode="wait" initial={false}>
+              <AnimatedHeight>
+              <AnimatePresence mode="wait" initial={false} custom={direction}>
                 {step === 0 ? (
-                  <motion.div key="cat" initial={{ x: 28, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -28, opacity: 0 }} transition={{ duration: 0.2 }}>
+                  <motion.div key="cat" custom={direction} variants={stepVariants} initial="enter" animate="center" exit="exit" transition={{ duration: 0.24, ease: [0.4, 0, 0.2, 1] }}>
                     <p className="mb-1 text-[15px] font-medium">Which do you want to create?</p>
                     <p className="mb-3 text-[12px] text-neutral-400">Pick one. You can go back at any time.</p>
                     <div className="space-y-2">
@@ -317,12 +351,12 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     </div>
                   </motion.div>
                 ) : step === 1 && !isCustom ? (
-                  <motion.div key="prof" initial={{ x: 28, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -28, opacity: 0 }} transition={{ duration: 0.2 }}>
+                  <motion.div key="prof" custom={direction} variants={stepVariants} initial="enter" animate="center" exit="exit" transition={{ duration: 0.24, ease: [0.4, 0, 0.2, 1] }}>
                     <p className="mb-1 text-[15px] font-medium">Choose the hardware type</p>
                     <p className="mb-3 text-[12px] text-neutral-400">Ports, firmware, and machine follow the real device. Locked profiles cannot gain ports later.</p>
                     <div className="space-y-2">
                       {profiles.filter((p) => p.type === category).map((p) => (
-                        <button key={p.id} type="button" onClick={() => { setProfileId(p.id); resetSummary(); setStep(2); }} className="block w-full cursor-pointer text-left">
+                        <button key={p.id} type="button" onClick={() => { setProfileId(p.id); resetSummary(); setDirection(1); setStep(2); }} className="block w-full cursor-pointer text-left">
                           <Card variant={profileId === p.id ? "secondary" : "default"} className="w-full shadow-none border border-neutral-200 transition hover:border-neutral-400 dark:border-neutral-700">
                             <div className="flex items-center justify-between gap-3">
                               <span className="min-w-0">
@@ -345,7 +379,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     </div>
                   </motion.div>
                 ) : step === 1 && isCustom ? (
-                  <motion.div key="cust" initial={{ x: 28, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -28, opacity: 0 }} transition={{ duration: 0.2 }}>
+                  <motion.div key="cust" custom={direction} variants={stepVariants} initial="enter" animate="center" exit="exit" transition={{ duration: 0.24, ease: [0.4, 0, 0.2, 1] }}>
                     <p className="mb-1 text-[15px] font-medium">How should the custom node start?</p>
                     <p className="mb-3 text-[12px] text-neutral-400">Custom nodes are not hardware-locked. Ethernet is yours to define.</p>
                     <div className="space-y-2">
@@ -357,7 +391,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                         <div key={mode}>
                           <button
                             type="button"
-                            onClick={() => { setCustomMode(mode); if (mode === "blank") setStep(2); }}
+                            onClick={() => { setCustomMode(mode); if (mode === "blank") { setDirection(1); setStep(2); } }}
                             className="block w-full cursor-pointer text-left"
                           >
                             <Card variant={customMode === mode ? "secondary" : "default"} className="w-full shadow-none border border-neutral-200 transition hover:border-neutral-400 dark:border-neutral-700">
@@ -369,7 +403,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                             <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="space-y-2 overflow-hidden px-1 pt-2">
                               <BaseImageSelect value={image} onChange={setImage} defaultLabel="No image (blank disk)" images={baseImages} />
                               <textarea className={`${inputCls} mono`} rows={3} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="-netdev user,id=n0 -device virtio-net-pci,netdev=n0" aria-label="Custom QEMU options" />
-                              <Button size="sm" className="rounded-full" onPress={() => setStep(2)}>Review configuration</Button>
+                              <Button size="sm" className="rounded-full" onPress={() => { setDirection(1); setStep(2); }}>Review configuration</Button>
                             </motion.div>
                           ) : null}
                           {customMode === mode && mode === "template" ? (
@@ -397,7 +431,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                                 </Select.Popover>
                               </Select>
                               <textarea className={`${inputCls} mono`} rows={2} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="Extra QEMU options on top of the template (optional)" aria-label="Extra QEMU options" />
-                              <Button size="sm" className="rounded-full" isDisabled={!templateId} onPress={() => setStep(2)}>Review configuration</Button>
+                              <Button size="sm" className="rounded-full" isDisabled={!templateId} onPress={() => { setDirection(1); setStep(2); }}>Review configuration</Button>
                             </motion.div>
                           ) : null}
                         </div>
@@ -405,14 +439,14 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     </div>
                   </motion.div>
                 ) : (
-                  <motion.div key="sum" initial={{ x: 28, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: -28, opacity: 0 }} transition={{ duration: 0.2 }}>
+                  <motion.div key="sum" custom={direction} variants={stepVariants} initial="enter" animate="center" exit="exit" transition={{ duration: 0.24, ease: [0.4, 0, 0.2, 1] }}>
                     <p className="mb-3 text-[15px] font-medium">Review before creating</p>
 
                     {confirmReset ? (
                       <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mb-3 rounded-2xl bg-amber-50 p-3.5 dark:bg-amber-950/40" role="alert">
                         <p className="text-[13px] text-amber-900 dark:text-amber-100">Going back resets this configuration. Your name, wizard, image, and option edits on this page will be lost.</p>
                         <div className="mt-2 flex gap-2">
-                          <Button size="sm" variant="danger" className="rounded-full" onPress={() => { resetSummary(); setStep(1); }}>Reset and go back</Button>
+                          <Button size="sm" variant="danger" className="rounded-full" onPress={() => { resetSummary(); setDirection(-1); setStep(1); }}>Reset and go back</Button>
                           <Button size="sm" variant="secondary" className="rounded-full" onPress={() => setConfirmReset(false)}>Keep editing</Button>
                         </div>
                       </motion.div>
@@ -530,6 +564,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                   </motion.div>
                 )}
               </AnimatePresence>
+              </AnimatedHeight>
             </div>
           </motion.div>
         </motion.div>

@@ -397,6 +397,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   // node objects then drops internal fields (measured/selected) and React
   // Flow fights the parent into React error #185.
   const interacting = useRef(false);
+  const rackDrag = useRef<{ id: string; startX: number; startY: number; members: Map<string, { x: number; y: number }> } | null>(null);
 
   const derived = useMemo(() => {
     const connected: Record<string, boolean> = {};
@@ -421,7 +422,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     });
     const nodeList: Node[] = [];
     for (const r of ws?.racks ?? []) {
-      nodeList.push({ id: r.id, type: "rack", position: { x: r.x, y: r.y }, width: r.width, height: r.height, draggable: false, zIndex: -1, data: { rack: r } });
+      nodeList.push({ id: r.id, type: "rack", position: { x: r.x, y: r.y }, width: r.width, height: r.height, zIndex: -1, data: { rack: r } });
     }
     for (const sh of ws?.shapes ?? []) {
       nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, data: { shape: sh } });
@@ -537,29 +538,65 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         onNodeContextMenu={handleNodeContextMenu}
         onConnectStart={handleConnectStart}
         onConnectEnd={handleConnectEnd}
-        onNodeDragStart={() => { interacting.current = true; }}
+        onNodeDragStart={(_, n) => {
+          interacting.current = true;
+          if (n.type === "rack") {
+            const wsNow = useStore.getState().workspace;
+            const rack = wsNow?.racks.find((r) => r.id === n.id);
+            const members = new Map<string, { x: number; y: number }>();
+            if (rack) {
+              for (const uid of rack.node_ids) {
+                const m = wsNow?.nodes.find((x) => x.uid === uid);
+                if (m) members.set(uid, { x: m.position.x, y: m.position.y });
+              }
+            }
+            rackDrag.current = { id: n.id, startX: n.position.x, startY: n.position.y, members };
+          }
+        }}
+        onNodeDrag={(_, n) => {
+          if (n.type !== "rack" || !rackDrag.current) return;
+          const dx = n.position.x - rackDrag.current.startX;
+          const dy = n.position.y - rackDrag.current.startY;
+          const starts = rackDrag.current.members;
+          setNodes((prev) => prev.map((m) => {
+            const s = starts.get(m.id);
+            return s ? { ...m, position: { x: s.x + dx, y: s.y + dy } } : m;
+          }));
+        }}
         onSelectionDragStart={() => { interacting.current = true; }}
         onNodeDragStop={async (_, n) => {
           interacting.current = false;
           const abs = (n as any).positionAbsolute ?? n.position;
-          if (n.type === "vm" || n.type === "passive") {
-            try {
-              await api.patchNode(n.id, { position: { x: abs.x, y: abs.y, z: 0 } });
-              // Keep the rack bounds glued to its member nodes.
-              const st = useStore.getState();
-              const wsNow = st.workspace;
-              const self = wsNow?.nodes.find((x) => x.uid === n.id);
-              if (self?.rack_id && wsNow) {
-                const members = wsNow.nodes.filter((x) => x.rack_id === self.rack_id)
-                  .map((x) => (x.uid === n.id ? { ...x.position, x: abs.x, y: abs.y } : x.position));
-                const minX = Math.min(...members.map((m) => m.x)) - 16;
-                const minY = Math.min(...members.map((m) => m.y)) - 44;
-                const maxX = Math.max(...members.map((m) => m.x)) + 248;
-                const maxY = Math.max(...members.map((m) => m.y)) + 190;
-                await api.rackBounds(self.rack_id, { x: minX, y: minY, width: maxX - minX, height: maxY - minY });
+          try {
+            if (n.type === "rack") {
+              // Move the whole rack: persist member positions by the same delta.
+              const rd = rackDrag.current;
+              const wsNow = useStore.getState().workspace;
+              const rack = wsNow?.racks.find((r) => r.id === n.id);
+              if (rd && rack) {
+                const dx = n.position.x - rd.startX;
+                const dy = n.position.y - rd.startY;
+                for (const [uid, s] of rd.members) {
+                  await api.patchNode(uid, { position: { x: s.x + dx, y: s.y + dy, z: 0 } }).catch(() => undefined);
+                }
+                await api.rackBounds(n.id, { x: n.position.x, y: n.position.y, width: rack.width, height: rack.height }).catch(() => undefined);
               }
-            } catch { /* next refresh resyncs */ }
-          }
+              rackDrag.current = null;
+            } else if (n.type === "vm" || n.type === "passive") {
+              await api.patchNode(n.id, { position: { x: abs.x, y: abs.y, z: 0 } });
+              // Grow (never shrink) the rack so a member pushed outside stays inside.
+              const wsNow = useStore.getState().workspace;
+              const self = wsNow?.nodes.find((x) => x.uid === n.id);
+              const rack = self?.rack_id ? wsNow?.racks.find((r) => r.id === self.rack_id) : undefined;
+              if (self?.rack_id && rack) {
+                const minX = Math.min(rack.x, abs.x - 16);
+                const minY = Math.min(rack.y, abs.y - 44);
+                const maxX = Math.max(rack.x + rack.width, abs.x + 248);
+                const maxY = Math.max(rack.y + rack.height, abs.y + 190);
+                await api.rackBounds(rack.id, { x: minX, y: minY, width: maxX - minX, height: maxY - minY });
+              }
+            }
+          } catch { /* next refresh resyncs */ }
           applyDerived();
         }}
         onSelectionDragStop={() => { interacting.current = false; applyDerived(); }}

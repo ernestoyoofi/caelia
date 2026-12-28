@@ -352,6 +352,7 @@ func (s *Server) handleRackBounds(w http.ResponseWriter, r *http.Request) {
 		if rk.ID == id {
 			rk.X, rk.Y, rk.Width, rk.Height = raw.X, raw.Y, raw.W, raw.H
 			_ = s.Store.SaveRack(&rk)
+			s.Emit("rack_moved", "", "rack "+rk.Name+" moved/resized")
 			writeJSON(w, 200, rk)
 			return
 		}
