@@ -1,13 +1,11 @@
 module github.com/ernestoyoofi/caelia
 
-go 1.24.0
-
-toolchain go1.24.4
+go 1.25
 
 require (
 	filippo.io/age v1.2.1
 	github.com/coder/websocket v1.8.14
-	github.com/gofrs/uuid/v5 v5.4.0
+	github.com/gofrs/uuid/v5 v5.5.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	golang.org/x/crypto v0.46.0
 	modernc.org/sqlite v1.44.3
