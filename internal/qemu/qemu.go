@@ -87,15 +87,43 @@ func (r *Runner) OverlayPath(uid string) string {
 
 func (r *Runner) EnsureOverlay(n *store.Node) error {
 	ov := r.OverlayPath(n.UID)
-	if _, err := os.Stat(ov); err == nil {
-		return nil
+	if ovAbs, err := filepath.Abs(ov); err == nil {
+		ov = ovAbs
 	}
 	if n.Image == "" {
+		if _, err := os.Stat(ov); err == nil {
+			return nil // existing disk without a base (custom nodes)
+		}
 		return fmt.Errorf("this node has no base image set (image is empty)")
 	}
+	// Always absolute: a relative backing path breaks as soon as the server
+	// is launched from another directory ("Could not open backing file").
 	base := filepath.Join(r.BaseDir, n.Image)
+	if abs, err := filepath.Abs(base); err == nil {
+		base = abs
+	}
 	if _, err := os.Stat(base); err != nil {
 		return fmt.Errorf("base image %q not found: expected file %s (upload it in Config > Base images, or place it in the base-images folder on the host)", n.Image, base)
+	}
+	if _, err := os.Stat(ov); err == nil {
+		// Repair overlays whose backing file cannot be opened (typically a
+		// relative path recorded by older builds). qemu-img check fails on a
+		// missing backing file; rebase -u repoints it at the absolute base
+		// path without touching guest data. qemu-img info is not usable here
+		// because it refuses to open overlays with a broken backing chain.
+		if out, err := exec.Command("qemu-img", "check", ov).CombinedOutput(); err != nil {
+			backing, _ := r.backingFile(ov)
+			cmd := exec.Command("qemu-img", "rebase", "-u", "-b", base, "-F", "qcow2", ov)
+			out2, err2 := cmd.CombinedOutput()
+			if err2 != nil {
+				return fmt.Errorf("disk overlay is broken (backing file %q missing?): check: %s; rebase to %s failed: %s", backing, strings.TrimSpace(string(out)), base, strings.TrimSpace(string(out2)))
+			}
+			if out3, err3 := exec.Command("qemu-img", "check", ov).CombinedOutput(); err3 != nil {
+				return fmt.Errorf("disk overlay still broken after rebase to %s: %s", base, strings.TrimSpace(string(out3)))
+			}
+			r.log("overlay_rebased", n.UID, "backing file repaired to "+base)
+		}
+		return nil
 	}
 	_ = os.MkdirAll(filepath.Dir(ov), 0o755)
 	cmd := exec.Command("qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", base, ov)
@@ -104,6 +132,20 @@ func (r *Runner) EnsureOverlay(n *store.Node) error {
 		return fmt.Errorf("qemu-img create: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func (r *Runner) backingFile(ov string) (string, error) {
+	out, err := exec.Command("qemu-img", "info", "--output=json", ov).Output()
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		BackingFilename string `json:"backing-filename"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil {
+		return "", err
+	}
+	return info.BackingFilename, nil
 }
 
 func (r *Runner) ResetDisk(n *store.Node) error {

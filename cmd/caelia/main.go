@@ -39,6 +39,13 @@ func main() {
 	if _, err := os.Stat(baseDir); os.IsNotExist(err) {
 		baseDir = env("CAELIA_BASE_DIR", "base-images")
 	}
+	// Always absolute so qcow2 backing paths survive launches from any cwd.
+	if abs, err := filepath.Abs(baseDir); err == nil {
+		baseDir = abs
+	}
+	if abs, err := filepath.Abs(dataDir); err == nil {
+		dataDir = abs
+	}
 	qemuBin := env("CAELIA_QEMU", "qemu-system-x86_64")
 
 	st, err := store.Open(dataDir)
