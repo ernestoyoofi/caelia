@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/ernestoyoofi/caelia/internal/hub"
 	"github.com/ernestoyoofi/caelia/internal/qemu"
 	"github.com/ernestoyoofi/caelia/internal/store"
+	"github.com/ernestoyoofi/caelia/internal/webdist"
 )
 
 func env(key, def string) string {
@@ -97,6 +99,13 @@ func main() {
 		VolumesDir: filepath.Join(dataDir, "nodes"),
 	}
 	srv := api.NewServer(st, authSvc, h, runner, arch, dataDir, webDir)
+	// Single binary serves the embedded Vite build at the same origin as the
+	// API (no nginx needed). WebDir on disk is only a dev fallback.
+	if sub, err := fs.Sub(webdist.FS, "dist"); err == nil {
+		if _, err := fs.Stat(sub, "index.html"); err == nil {
+			srv.StaticFS = sub
+		}
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -21,6 +21,17 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: web/package.json
+
+      - name: Build frontend (embedded into the Go binary)
+        working-directory: web
+        run: |
+          bun ci
+          bun run build
+          cp -r dist ../internal/webdist/dist
+
       - name: Build linux/amd64 binary
         run: |
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o caelia-${GITHUB_REF_NAME}-linux-amd64 ./cmd/caelia

@@ -9,9 +9,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -40,6 +42,7 @@ type Server struct {
 	DataDir  string
 	WebDir   string
 	Addr     string
+	StaticFS fs.FS // embedded Vite build (preferred over WebDir)
 
 	mu           sync.Mutex
 	nodeLocks    map[string]*sync.Mutex
@@ -177,8 +180,28 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/ws/events", s.withAuthAny(s.handleWSEvents))
 	mux.HandleFunc("GET /api/ws/tty/{uid}", s.withAuthAny(s.handleWSTTY))
 
-	// Static SPA (web built by Vite into WebDir) with fallback.
-	if s.WebDir != "" {
+	// Static SPA: embedded Vite build first (single binary, no nginx),
+	// falling back to the on-disk WebDir for `go run` development.
+	if s.StaticFS != nil {
+		fileServer := http.FileServer(http.FS(s.StaticFS))
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/api/") {
+				writeErr(w, 404, "endpoint tidak ditemukan")
+				return
+			}
+			p := strings.TrimPrefix(pathClean(r.URL.Path), "/")
+			if p == "" {
+				p = "index.html"
+			}
+			if fi, err := fs.Stat(s.StaticFS, p); err == nil && !fi.IsDir() {
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/index.html"
+			fileServer.ServeHTTP(w, r2)
+		})
+	} else if s.WebDir != "" {
 		if _, err := os.Stat(s.WebDir); err == nil {
 			fs := http.FileServer(http.Dir(s.WebDir))
 			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -290,6 +313,8 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func pathClean(p string) string { return path.Clean("/" + p) }
 func hostCPU() int {
 	if n := strconv.Itoa(osNumCPU()); n != "" {
 		v, _ := strconv.Atoi(n)
