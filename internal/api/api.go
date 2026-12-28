@@ -54,12 +54,14 @@ type Server struct {
 	flapCancel   map[string]context.CancelFunc
 	exportMu     sync.Mutex // held during a frozen export
 	exportActive bool
+	ttyMu        sync.Mutex
+	ttySessions  map[string]*ttySession
 	OnEvent      func(ev store.Event)
 }
 
 func NewServer(st *store.Store, a *auth.Service, h *hub.Hub, r *qemu.Runner, ar *archive.Manager, dataDir, webDir string) *Server {
 	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, BaseDir: r.BaseDir, WebDir: webDir,
-		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}}
+		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}, ttySessions: map[string]*ttySession{}}
 	r.OnEvent = func(kind, uid, msg string) { s.Emit(kind, uid, msg) }
 	return s
 }
@@ -1446,37 +1448,38 @@ func (s *Server) handleWSTTY(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "node not found")
 		return
 	}
-	serialPath := s.Runner.SerialPath(uid)
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	defer c.CloseNow()
-	conn, err := net.DialTimeout("unix", serialPath, 3*time.Second)
+	// One shared session per node: the backend holds the single upstream
+	// serial connection and fans output out to every attached client, so
+	// several devices can watch and type into the same console.
+	sess, ch, snapshot, err := s.joinTTY(uid)
 	if err != nil {
-		writeErr(w, 502, "serial socket unavailable: "+err.Error())
+		_ = c.Write(r.Context(), websocket.MessageText, []byte("\r\n[serial socket unavailable: "+err.Error()+"]\r\n"))
 		return
 	}
-	defer conn.Close()
-	ctx := r.Context()
+	defer s.leaveTTY(sess, ch)
+	if len(snapshot) > 0 {
+		if err := c.Write(r.Context(), websocket.MessageBinary, snapshot); err != nil {
+			return
+		}
+	}
 	go func() {
-		buf := make([]byte, 4096)
 		for {
-			n, err := conn.Read(buf)
+			_, data, err := c.Read(r.Context())
 			if err != nil {
 				return
 			}
-			if err := c.Write(ctx, websocket.MessageBinary, buf[:n]); err != nil {
-				return
-			}
+			sess.writeInput(data)
 		}
 	}()
-	for {
-		_, data, err := c.Read(ctx)
-		if err != nil {
+	for data := range ch {
+		if err := c.Write(r.Context(), websocket.MessageBinary, data); err != nil {
 			return
 		}
-		_, _ = conn.Write(data)
 	}
 }
 
