@@ -67,12 +67,12 @@ function fmtBytes(n?: number): string {
 function fmtRate(n: number): string { return `${fmtBytes(n)}/s`; }
 
 function Sparkline({ values, color, height = 38 }: { values: number[]; color: string; height?: number }) {
-  if (values.length < 2) {
-    return <div className="flex items-center text-[11px] text-neutral-400" style={{ height }}>No samples yet</div>;
-  }
-  const max = Math.max(...values, 1);
+  // Always render a chart: with no (or one) sample it stays a flat line and
+  // the header indicator shows "-" with its unit (for example -MB).
+  const vals = values.length === 0 ? [0, 0] : values.length === 1 ? [values[0], values[0]] : values;
+  const max = Math.max(...vals, 1);
   const w = 100, h = 32;
-  const pts = values.map((v, i) => [((i / (values.length - 1)) * w).toFixed(2), (h - 2 - (v / max) * (h - 5)).toFixed(2)] as const);
+  const pts = vals.map((v, i) => [((i / (vals.length - 1)) * w).toFixed(2), (h - 2 - (v / max) * (h - 5)).toFixed(2)] as const);
   const line = pts.map((p) => p.join(",")).join(" ");
   const area = `0,${h} ${line} ${w},${h}`;
   const last = pts[pts.length - 1];
