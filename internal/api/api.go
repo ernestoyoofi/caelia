@@ -163,6 +163,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/shapes", s.withAuthAny(s.handleUpsertShape))
 	mux.HandleFunc("DELETE /api/shapes/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
 		_ = s.Store.DeleteShape(r.PathValue("id"))
+		s.Emit("shape_deleted", "", "shape removed")
 		writeJSON(w, 200, map[string]any{"ok": true})
 	}))
 	mux.HandleFunc("GET /api/archives", s.withAuthAny(s.handleListArchives))
@@ -192,7 +193,7 @@ func (s *Server) Routes() http.Handler {
 		evs, _ := s.Store.Events(limit)
 		writeJSON(w, 200, evs)
 	}))
-	mux.HandleFunc("GET /api/ws/events", s.withAuthAny(s.handleWSEvents))
+	mux.HandleFunc("GET /api/ws/events", s.withAuth(s.handleWSEvents))
 	mux.HandleFunc("GET /api/ws/tty/{uid}", s.withAuthAny(s.handleWSTTY))
 
 	// Static SPA: embedded Vite build first (single binary, no nginx),
@@ -342,6 +343,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, c *auth.Claims) {
 	_ = s.Auth.Logout(c.JTI)
+	s.Hub.CloseByJTI(c.JTI)
 	http.SetCookie(w, &http.Cookie{Name: "caelia_token", Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -555,7 +557,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 			s.Emit("wizard_ok", uid, "config drive created for "+n.Name)
 		}
 	}
-	s.Emit("node_created", uid, fmt.Sprintf("%s (%s) dibuat", n.Name, n.Profile))
+	s.Emit("node_created", uid, fmt.Sprintf("%s (%s) created", n.Name, n.Profile))
 	writeJSON(w, 201, n)
 }
 
@@ -621,7 +623,12 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.Emit("node_updated", uid, n.Name+" diperbarui")
+	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil
+	if onlyPosition {
+		s.Emit("node_moved", uid, n.Name+" moved")
+	} else {
+		s.Emit("node_updated", uid, n.Name+" edited")
+	}
 	writeJSON(w, 200, n)
 }
 
@@ -662,7 +669,7 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.Emit("node_deleted", uid, n.Name+" dihapus")
+	s.Emit("node_deleted", uid, n.Name+" deleted")
 	writeJSON(w, 200, map[string]any{"ok": true, "uid": uid})
 }
 
@@ -974,7 +981,7 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	delete(s.guestOff, n.UID)
 	s.mu.Unlock()
 	s.startQMPWatch(n.UID)
-	s.Emit("node_running", n.UID, n.Name+" berjalan (pid "+strconv.Itoa(n.PID)+")")
+	s.Emit("node_running", n.UID, n.Name+" running (pid "+strconv.Itoa(n.PID)+")")
 	return nil
 }
 
@@ -1178,7 +1185,7 @@ func (s *Server) startQMPWatch(uid string) {
 			s.mu.Unlock()
 		}()
 		_ = ctx
-		s.Runner.WatchEvents(uid, func(guest bool) {
+		_ = s.Runner.EnsureSession(uid, func(guest bool) {
 			if !guest {
 				return
 			}
@@ -1307,6 +1314,13 @@ func (s *Server) sampleOnce(ctx context.Context) {
 			tel := s.Runner.SampleTelemetry(&n, func(iface string) (uint64, uint64) {
 				return network.TapStats(ctx, iface)
 			})
+			// Per-NIC counters live inside QEMU. In socket fallback mode
+			// there is no host tap interface to read, so the tap sum above
+			// stays zero there; prefer the QMP counters whenever available.
+			if rx, tx, ok := s.Runner.NetStats(n.UID); ok {
+				tel.RxBytes = rx
+				tel.TxBytes = tx
+			}
 			b, _ := json.Marshal(map[string]any{"type": "telemetry", "uid": n.UID, "telemetry": tel})
 			s.Hub.Broadcast(b)
 		}
@@ -1374,18 +1388,33 @@ func (s *Server) syncFlapper(l store.Link) {
 
 // --- WebSocket ---
 
-func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request, claims *auth.Claims) {
 	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
 	}
 	defer c.CloseNow()
-	ch := s.Hub.Subscribe()
+	ch := s.Hub.Subscribe(c, claims.JTI)
 	defer func() {
 		s.Hub.Unsubscribe(ch)
 		s.broadcastPresence()
 	}()
 	s.broadcastPresence()
+	// Keepalive: without pings, a vanished device (closed tab, lost network)
+	// would linger in the presence count until a write happens to fail.
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for range tk.C {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			err := c.Ping(ctx)
+			cancel()
+			if err != nil {
+				_ = c.CloseNow()
+				return
+			}
+		}
+	}()
 	// Client -> server: ephemeral drag positions relayed to every other
 	// client in realtime (not persisted; the resting position is saved by
 	// the usual PATCH on drag stop).

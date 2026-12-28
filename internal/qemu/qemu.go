@@ -41,6 +41,9 @@ type Runner struct {
 
 	netdevOverride map[string]string
 	netMu          sync.Mutex
+
+	sessionsMu sync.Mutex
+	sessions   map[string]*qmpSession
 }
 
 type prevSample struct {
@@ -432,63 +435,244 @@ func (c *qmpClient) call(cmd string, args map[string]any) (map[string]any, error
 	}
 }
 
-func (r *Runner) QMPStatus(uid string) (string, bool) {
-	c, err := r.qmp(uid)
-	if err != nil {
-		return "", false
-	}
-	defer c.conn.Close()
-	resp, err := c.call("query-status", nil)
-	if err != nil {
-		return "", false
-	}
-	if ret, ok := resp["return"].(map[string]any); ok {
-		if s, ok := ret["status"].(string); ok {
-			return s, true
-		}
-	}
-	return "", false
+// qmpSession is the single shared QMP connection for one VM. QEMU's QMP
+// unix server accepts one client at a time, so the event watcher, status
+// queries, power commands, and network counters all multiplex over this
+// connection (responses routed by JSON-RPC id).
+type qmpSession struct {
+	conn       net.Conn
+	r          *bufio.Reader
+	wmu        sync.Mutex
+	mu         sync.Mutex
+	pending    map[int]chan map[string]any
+	nextID     int
+	onShutdown func(guest bool)
+	done       chan struct{}
+	once       sync.Once
 }
 
-// WatchEvents blocks reading QMP events for a VM until the connection
-// closes. It reports SHUTDOWN events (guest=true when the guest itself
-// powered off, for example via `poweroff` in its TTY console, as opposed
-// to a host-initiated quit/crash).
-func (r *Runner) WatchEvents(uid string, onShutdown func(guest bool)) {
-	c, err := r.qmp(uid)
-	if err != nil {
-		return
+func (r *Runner) sessionFor(uid string) (*qmpSession, error) {
+	r.sessionsMu.Lock()
+	defer r.sessionsMu.Unlock()
+	if r.sessions == nil {
+		r.sessions = map[string]*qmpSession{}
 	}
-	defer c.conn.Close()
-	// The handshake's call() set a 10s deadline on this connection; clear it
-	// or the event loop dies seconds after the VM starts.
-	_ = c.conn.SetDeadline(time.Time{})
+	if s, ok := r.sessions[uid]; ok {
+		select {
+		case <-s.done:
+		default:
+			return s, nil
+		}
+		delete(r.sessions, uid)
+	}
+	s, err := r.dialSession(uid)
+	if err != nil {
+		return nil, err
+	}
+	r.sessions[uid] = s
+	go s.readLoop(r, uid)
+	return s, nil
+}
+
+func (r *Runner) dialSession(uid string) (*qmpSession, error) {
+	conn, err := net.DialTimeout("unix", r.QMPPath(uid), 3*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	s := &qmpSession{
+		conn:    conn,
+		r:       bufio.NewReader(conn),
+		pending: map[int]chan map[string]any{},
+		done:    make(chan struct{}),
+	}
+	// greeting + capability negotiation happen before the reader starts
+	if _, err := s.recvLine(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if _, err := s.writeLine(map[string]any{"execute": "qmp_capabilities"}); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if _, err := s.recvLine(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return s, nil
+}
+
+func (s *qmpSession) recvLine() (map[string]any, error) {
+	line, err := s.r.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	return m, json.Unmarshal(line, &m)
+}
+
+func (s *qmpSession) writeLine(v map[string]any) (map[string]any, error) {
+	b, _ := json.Marshal(v)
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	_, err := s.conn.Write(append(b, '\n'))
+	return v, err
+}
+
+func (s *qmpSession) readLoop(r *Runner, uid string) {
+	defer s.once.Do(func() { close(s.done) })
+	defer func() {
+		r.sessionsMu.Lock()
+		if r.sessions[uid] == s {
+			delete(r.sessions, uid)
+		}
+		r.sessionsMu.Unlock()
+	}()
 	for {
-		m, err := c.recv()
+		m, err := s.recvLine()
 		if err != nil {
 			return
 		}
-		ev, _ := m["event"].(string)
-		if ev == "SHUTDOWN" {
+		if ev, _ := m["event"].(string); ev == "SHUTDOWN" {
 			guest := false
 			if data, ok := m["data"].(map[string]any); ok {
 				if g, ok := data["guest"].(bool); ok {
 					guest = g
 				}
 			}
-			onShutdown(guest)
+			s.mu.Lock()
+			cb := s.onShutdown
+			s.mu.Unlock()
+			if cb != nil {
+				cb(guest)
+			}
+			continue
+		}
+		if idf, ok := m["id"].(float64); ok {
+			s.mu.Lock()
+			ch, okc := s.pending[int(idf)]
+			s.mu.Unlock()
+			if okc {
+				select {
+				case ch <- m:
+				default:
+				}
+			}
 		}
 	}
 }
 
-func (r *Runner) QMPSend(uid, cmd string) error {
-	c, err := r.qmp(uid)
+func (s *qmpSession) call(cmd string, args map[string]any) (map[string]any, error) {
+	s.mu.Lock()
+	s.nextID++
+	id := s.nextID
+	ch := make(chan map[string]any, 1)
+	s.pending[id] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+	}()
+	req := map[string]any{"execute": cmd, "id": id}
+	if args != nil {
+		req["arguments"] = args
+	}
+	if _, err := s.writeLine(req); err != nil {
+		return nil, err
+	}
+	select {
+	case m := <-ch:
+		if e, ok := m["error"]; ok {
+			return nil, fmt.Errorf("qmp %s: %v", cmd, e)
+		}
+		return m, nil
+	case <-s.done:
+		return nil, fmt.Errorf("qmp session closed")
+	case <-time.After(10 * time.Second):
+		return nil, fmt.Errorf("qmp %s timed out", cmd)
+	}
+}
+
+// EnsureSession creates (or reuses) the shared QMP session for a VM and
+// registers the guest-shutdown callback. It returns once connected.
+func (r *Runner) EnsureSession(uid string, onShutdown func(guest bool)) error {
+	s, err := r.sessionFor(uid)
 	if err != nil {
 		return err
 	}
-	defer c.conn.Close()
-	_, err = c.call(cmd, nil)
+	if onShutdown != nil {
+		s.mu.Lock()
+		s.onShutdown = onShutdown
+		s.mu.Unlock()
+	}
+	return nil
+}
+
+func (r *Runner) QMPStatus(uid string) (string, bool) {
+	s, err := r.sessionFor(uid)
+	if err != nil {
+		return "", false
+	}
+	resp, err := s.call("query-status", nil)
+	if err != nil {
+		return "", false
+	}
+	if ret, ok := resp["return"].(map[string]any); ok {
+		if st, ok := ret["status"].(string); ok {
+			return st, true
+		}
+	}
+	return "", false
+}
+
+func (r *Runner) QMPSend(uid, cmd string) error {
+	s, err := r.sessionFor(uid)
+	if err != nil {
+		return err
+	}
+	_, err = s.call(cmd, nil)
 	return err
+}
+
+// NetStats returns summed rx/tx bytes across all NICs of the VM, read from
+// QEMU itself. This works in socket fallback mode where no host tap
+// interface exists to count from.
+func (r *Runner) NetStats(uid string) (rx, tx uint64, ok bool) {
+	s, err := r.sessionFor(uid)
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, cmd := range []string{"query-nic", "query-netdev"} {
+		resp, err := s.call(cmd, nil)
+		if err != nil {
+			continue
+		}
+		list, _ := resp["return"].([]any)
+		var found bool
+		for _, item := range list {
+			m, _ := item.(map[string]any)
+			for k, v := range m {
+				f, isNum := v.(float64)
+				if !isNum {
+					continue
+				}
+				switch strings.ToLower(k) {
+				case "rx-bytes", "rx_bytes", "rxbytes", "received-bytes":
+					rx += uint64(f)
+					found = true
+				case "tx-bytes", "tx_bytes", "txbytes", "sent-bytes":
+					tx += uint64(f)
+					found = true
+				}
+			}
+		}
+		if found {
+			return rx, tx, true
+		}
+	}
+	return 0, 0, false
 }
 
 // PowerDown requests graceful ACPI shutdown and waits up to timeout.

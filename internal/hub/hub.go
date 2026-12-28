@@ -1,39 +1,68 @@
-// Package hub fans out realtime events to WebSocket clients.
+// Package hub fans out realtime events to WebSocket clients and tracks
+// which sessions (JWT ids) are connected, so logout can close exactly the
+// connections of the revoked session and presence counts stay accurate.
 package hub
 
-import "sync"
+import (
+	"sync"
 
-type Hub struct {
-	mu   sync.Mutex
-	subs map[chan []byte]struct{}
+	"github.com/coder/websocket"
+)
+
+type client struct {
+	ch   chan []byte
+	conn *websocket.Conn
+	jti  string
 }
 
-func New() *Hub { return &Hub{subs: map[chan []byte]struct{}{}} }
+type Hub struct {
+	mu      sync.Mutex
+	clients map[chan []byte]*client
+}
 
-func (h *Hub) Subscribe() chan []byte {
+func New() *Hub { return &Hub{clients: map[chan []byte]*client{}} }
+
+// Subscribe registers a connected events client for the given session.
+func (h *Hub) Subscribe(conn *websocket.Conn, jti string) chan []byte {
 	c := make(chan []byte, 64)
 	h.mu.Lock()
-	h.subs[c] = struct{}{}
+	h.clients[c] = &client{ch: c, conn: conn, jti: jti}
 	h.mu.Unlock()
 	return c
+}
+
+func (h *Hub) Unsubscribe(c chan []byte) {
+	h.mu.Lock()
+	delete(h.clients, c)
+	h.mu.Unlock()
 }
 
 func (h *Hub) Count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.subs)
+	return len(h.clients)
 }
 
-func (h *Hub) Unsubscribe(c chan []byte) {
+// CloseByJTI closes every events connection authenticated with the given
+// session id (used on logout so stale devices disappear immediately).
+func (h *Hub) CloseByJTI(jti string) {
 	h.mu.Lock()
-	delete(h.subs, c)
+	var conns []*websocket.Conn
+	for _, cl := range h.clients {
+		if cl.jti == jti && cl.conn != nil {
+			conns = append(conns, cl.conn)
+		}
+	}
 	h.mu.Unlock()
+	for _, c := range conns {
+		_ = c.CloseNow()
+	}
 }
 
 func (h *Hub) Broadcast(b []byte) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for c := range h.subs {
+	for c := range h.clients {
 		select {
 		case c <- b:
 		default: // slow client: drop instead of blocking the producer

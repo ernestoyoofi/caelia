@@ -192,7 +192,7 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.Emit("link_updated", cur.Source.NodeID, fmt.Sprintf("link %s diperbarui (rewire/media)", id))
+	s.Emit("link_updated", cur.Source.NodeID, fmt.Sprintf("link %s updated (rewire/media)", id))
 	writeJSON(w, 200, cur)
 }
 
@@ -207,7 +207,7 @@ func (s *Server) handleDeleteLink(w http.ResponseWriter, r *http.Request) {
 		delete(s.flapCancel, id)
 	}
 	s.mu.Unlock()
-	s.Emit("link_deleted", "", "link "+id+" dilepas")
+	s.Emit("link_deleted", "", "link "+id+" removed")
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -324,6 +324,7 @@ func (s *Server) handleRenameRack(w http.ResponseWriter, r *http.Request) {
 		if rk.ID == id {
 			rk.Name = req.Name
 			_ = s.Store.SaveRack(&rk)
+			s.Emit("rack_renamed", "", "rack renamed to "+rk.Name)
 			writeJSON(w, 200, rk)
 			return
 		}
@@ -372,6 +373,7 @@ func (s *Server) handleUngroupRack(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			_ = s.Store.DeleteRack(id)
+			s.Emit("rack_ungrouped", "", "rack "+rk.Name+" ungrouped (nodes kept)")
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}
@@ -391,6 +393,7 @@ func (s *Server) handleUpsertShape(w http.ResponseWriter, r *http.Request) {
 		sh.ID = "shape-" + uuid.Must(uuid.NewV7()).String()[:8]
 	}
 	_ = s.Store.SaveShape(&sh)
+	s.Emit("shape_updated", "", "shape "+sh.Kind+" updated")
 	writeJSON(w, 201, sh)
 }
 

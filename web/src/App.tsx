@@ -179,8 +179,9 @@ export default function App() {
     if (!user) return;
     let closed = false;
     let retry: ReturnType<typeof setTimeout>;
+    let sock: WebSocket | null = null;
     const connect = () => {
-      const sock = new WebSocket(eventsWsUrl());
+      sock = new WebSocket(eventsWsUrl());
       bindEventsSocket(sock);
       sock.onmessage = (e) => {
         try {
@@ -215,9 +216,10 @@ export default function App() {
             st.pushHistory(msg.uid, { t: now, cpu: msg.telemetry.cpu_percent ?? 0, ram: msg.telemetry.ram_mb ?? 0, rxRate, txRate });
           } else if (msg.type === "event") {
             const ev = msg.event;
-            const interesting = ["node_crashed", "node_error", "export_done", "export_failed", "import_done", "link_state", "net_fallback"];
-            if (interesting.includes(ev.kind)) {
-              toast(ev.message, ev.kind.includes("crash") || ev.kind.includes("error") || ev.kind.includes("failed") ? "error" : "info");
+            const silentKinds = new Set(["link_flap", "node_moved", "rack_moved"]);
+            const errorKinds = new Set(["node_crashed", "node_error", "export_failed", "wizard_error", "auto_restart_failed"]);
+            if (!silentKinds.has(ev.kind)) {
+              toast(ev.message, errorKinds.has(ev.kind) ? "error" : "info");
             }
             void refresh();
           } else if (msg.type === "link") {
@@ -226,10 +228,15 @@ export default function App() {
         } catch { /* ignore malformed messages */ }
       };
       sock.onclose = () => { bindEventsSocket(null); if (!closed) retry = setTimeout(connect, 2000); };
-      sock.onerror = () => { try { sock.close(); } catch { /* noop */ } };
+      sock.onerror = () => { try { sock?.close(); } catch { /* noop */ } };
     };
     connect();
-    return () => { closed = true; clearTimeout(retry); };
+    return () => {
+      closed = true;
+      clearTimeout(retry);
+      bindEventsSocket(null);
+      try { sock?.close(); } catch { /* noop */ }
+    };
   }, [user, refresh, setWorkspace, toast]);
 
   const wrapClass = resolvedTheme === "dark" ? "dark " : "";
