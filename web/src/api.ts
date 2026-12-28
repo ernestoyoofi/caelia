@@ -83,6 +83,19 @@ export const api = {
   events: (limit = 100) => req<any[]>(`/api/events?limit=${limit}`),
 };
 
+let eventsSocket: WebSocket | null = null;
+
+export function bindEventsSocket(s: WebSocket | null) {
+  eventsSocket = s;
+}
+
+// Relay ephemeral node positions to other connected devices while dragging.
+export function sendDragPositions(positions: { uid: string; x: number; y: number }[]) {
+  if (eventsSocket && eventsSocket.readyState === WebSocket.OPEN && positions.length) {
+    eventsSocket.send(JSON.stringify({ type: "dragpos", positions }));
+  }
+}
+
 export function eventsWsUrl(): string {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   return `${proto}://${location.host}/api/ws/events?token=${encodeURIComponent(getToken())}`;

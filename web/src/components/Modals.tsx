@@ -804,18 +804,26 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
 
 export function TerminalModal() {
   const uid = useStore((s) => s.consoleUid);
+  const open = useStore((s) => s.consoleOpen);
   const setUid = useStore((s) => s.setConsoleUid);
   const ws = useStore((s) => s.workspace);
-  const ref = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<XTerm | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
   const node = ws?.nodes.find((n) => n.uid === uid);
 
+  // One xterm + websocket per console session. Closing the fullscreen view
+  // only hides it (see below); reopening returns to the same live session
+  // with its scrollback intact instead of starting over.
   useEffect(() => {
-    if (!uid || !ref.current) return;
+    if (!uid || !wrapRef.current) return;
     const term = new XTerm({ fontSize: 13, fontFamily: "'Geist Mono', monospace", theme: { background: "#111111", foreground: "#e8e8e8" }, cursorBlink: true });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.open(ref.current);
+    term.open(wrapRef.current);
     fit.fit();
+    termRef.current = term;
+    fitRef.current = fit;
     const wsock = new WebSocket(ttyWsUrl(uid));
     wsock.binaryType = "arraybuffer";
     wsock.onopen = () => term.write("\r\n\u001b[90m[console connected to the QEMU serial port]\u001b[0m\r\n");
@@ -828,26 +836,43 @@ export function TerminalModal() {
       if (wsock.readyState === WebSocket.OPEN) wsock.send(new TextEncoder().encode(d));
     });
     const ro = new ResizeObserver(() => { try { fit.fit(); } catch { /* noop */ } });
-    ro.observe(ref.current);
-    return () => { ro.disconnect(); disp.dispose(); wsock.close(); term.dispose(); };
+    ro.observe(wrapRef.current);
+    return () => { ro.disconnect(); disp.dispose(); wsock.close(); term.dispose(); termRef.current = null; fitRef.current = null; };
   }, [uid]);
 
+  useEffect(() => {
+    if (open) {
+      const raf = requestAnimationFrame(() => {
+        try { fitRef.current?.fit(); } catch { /* noop */ }
+        termRef.current?.focus();
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [open]);
+
+  if (!uid) return null;
+
   return (
-    <AnimatePresence>
-      {uid ? (
-        <motion.div className="fixed inset-0 z-50 flex items-center justify-center p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} role="dialog" aria-modal="true" aria-label={`Console for ${node?.name ?? ""}`}>
-          <div className="absolute inset-0 bg-black/40" onClick={() => setUid(null)} />
-          <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 10, opacity: 0 }} transition={{ duration: 0.2 }} className="relative w-full max-w-[880px] rounded-3xl bg-white p-4 shadow-2xl dark:bg-neutral-900">
-            <div className="mb-3 flex items-center justify-between px-1">
-              <h2 className="text-[15px] font-semibold tracking-tight">Console: {node?.name ?? uid}</h2>
-              <button type="button" aria-label="Close console" className="cursor-pointer rounded-full p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={() => setUid(null)}>
-                <Xmark className="size-4" />
-              </button>
-            </div>
-            <div ref={ref} className="h-[440px] w-full overflow-hidden rounded-2xl bg-neutral-900 p-2" />
-          </motion.div>
-        </motion.div>
-      ) : null}
-    </AnimatePresence>
+    <div
+      role="dialog" aria-modal="true" aria-label={`Console for ${node?.name ?? ""}`}
+      aria-hidden={!open}
+      className={`fixed inset-0 z-[100] flex h-[100dvh] w-full flex-col bg-neutral-950 transition-opacity duration-200 ${
+        open ? "visible opacity-100" : "invisible pointer-events-none opacity-0"
+      }`}
+    >
+      <div className="relative z-20 flex items-center justify-between gap-3 px-4 pb-2 pt-[max(0.75rem,env(safe-area-inset-top))] text-neutral-100">
+        <h2 className="min-w-0 truncate text-[14px] font-medium">Console: {node?.name ?? uid}</h2>
+        <button
+          type="button"
+          aria-label="Close console (session stays open in the background)"
+          title="Close (session stays open)"
+          className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20"
+          onClick={() => setUid(null)}
+        >
+          <Xmark className="size-4" />
+        </button>
+      </div>
+      <div ref={wrapRef} className="min-h-0 flex-1 overflow-hidden px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-3" />
+    </div>
   );
 }

@@ -15,7 +15,7 @@ import { Button, Spinner } from "@heroui/react";
 import CirclePlus from "@gravity-ui/icons/CirclePlus";
 import Gear from "@gravity-ui/icons/Gear";
 import ArrowRightFromLine from "@gravity-ui/icons/ArrowRightFromLine";
-import { api, eventsWsUrl, getToken, setToken, ApiError } from "./api";
+import { api, bindEventsSocket, eventsWsUrl, getToken, sendDragPositions, setToken, ApiError } from "./api";
 import { useStore } from "./store";
 import { VMNode, PassiveNode, RackNode, ShapeNode, LinkEdge } from "./components/NodeCard";
 import { Inspector } from "./components/Inspector";
@@ -181,10 +181,14 @@ export default function App() {
     let retry: ReturnType<typeof setTimeout>;
     const connect = () => {
       const sock = new WebSocket(eventsWsUrl());
+      bindEventsSocket(sock);
       sock.onmessage = (e) => {
         try {
           const msg = JSON.parse(String(e.data));
-          if (msg.type === "snapshot") {
+          if (msg.type === "presence") {
+            useStore.getState().setOnlineCount(msg.online ?? 1);
+          } else if (msg.type === "snapshot") {
+            if (typeof msg.workspace.online === "number") useStore.getState().setOnlineCount(msg.workspace.online);
             // Merge defensively: keep profiles/host from REST if a snapshot lacks them.
             const prev = useStore.getState().workspace;
             setWorkspace({
@@ -192,6 +196,8 @@ export default function App() {
               profiles: msg.workspace.profiles ?? prev?.profiles ?? [],
               host: msg.workspace.host ?? prev?.host,
             });
+          } else if (msg.type === "dragpos") {
+            useStore.getState().setDragPos(msg.positions ?? []);
           } else if (msg.type === "telemetry") {
             const st = useStore.getState();
             st.setTelemetry(msg.uid, msg.telemetry);
@@ -219,7 +225,7 @@ export default function App() {
           }
         } catch { /* ignore malformed messages */ }
       };
-      sock.onclose = () => { if (!closed) retry = setTimeout(connect, 2000); };
+      sock.onclose = () => { bindEventsSocket(null); if (!closed) retry = setTimeout(connect, 2000); };
       sock.onerror = () => { try { sock.close(); } catch { /* noop */ } };
     };
     connect();
@@ -382,6 +388,8 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const resolvedTheme = useStore((s) => s.resolvedTheme);
   const setTheme = useStore((s) => s.setTheme);
   const setSelectedUids = useStore((s) => s.setSelectedUids);
+  const dragPos = useStore((s) => s.dragPos);
+  const onlineCount = useStore((s) => s.onlineCount);
   const user = useStore((s) => s.user);
   const setUser = useStore((s) => s.setUser);
   const toast = useStore((s) => s.toast);
@@ -398,6 +406,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   // Flow fights the parent into React error #185.
   const interacting = useRef(false);
   const rackDrag = useRef<{ id: string; startX: number; startY: number; members: Map<string, { x: number; y: number }> } | null>(null);
+  const lastDragSend = useRef(0);
 
   const derived = useMemo(() => {
     const connected: Record<string, boolean> = {};
@@ -422,7 +431,8 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     });
     const nodeList: Node[] = [];
     for (const r of ws?.racks ?? []) {
-      nodeList.push({ id: r.id, type: "rack", position: { x: r.x, y: r.y }, width: r.width, height: r.height, zIndex: -1, data: { rack: r } });
+      const rp = dragPos[r.id];
+      nodeList.push({ id: r.id, type: "rack", position: rp ?? { x: r.x, y: r.y }, width: r.width, height: r.height, zIndex: -1, data: { rack: r } });
     }
     for (const sh of ws?.shapes ?? []) {
       nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, data: { shape: sh } });
@@ -430,10 +440,11 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     for (const n of ws?.nodes ?? []) {
       const conn: Record<string, boolean> = {};
       for (const p of n.ports) conn[p.port_id] = !!connected[`${n.uid}:${p.port_id}`];
+      const dp = dragPos[n.uid];
       nodeList.push({
         id: n.uid,
         type: n.type === "passive" ? "passive" : "vm",
-        position: { x: n.position.x, y: n.position.y },
+        position: dp ?? { x: n.position.x, y: n.position.y },
         data: { node: n, connected: conn },
       });
     }
@@ -446,7 +457,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       e: edgeList.map((e) => [e.id, e.source, e.target, e.sourceHandle, e.targetHandle, e.data]),
     });
     return { nodeList, edgeList, sig };
-  }, [ws]);
+  }, [ws, dragPos]);
 
   const derivedRef = useRef(derived);
   derivedRef.current = derived;
@@ -554,14 +565,29 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
           }
         }}
         onNodeDrag={(_, n) => {
-          if (n.type !== "rack" || !rackDrag.current) return;
-          const dx = n.position.x - rackDrag.current.startX;
-          const dy = n.position.y - rackDrag.current.startY;
-          const starts = rackDrag.current.members;
-          setNodes((prev) => prev.map((m) => {
-            const s = starts.get(m.id);
-            return s ? { ...m, position: { x: s.x + dx, y: s.y + dy } } : m;
-          }));
+          const now = Date.now();
+          const throttled = now - lastDragSend.current < 80;
+          if (n.type === "rack" && rackDrag.current) {
+            const dx = n.position.x - rackDrag.current.startX;
+            const dy = n.position.y - rackDrag.current.startY;
+            const starts = rackDrag.current.members;
+            setNodes((prev) => prev.map((m) => {
+              const s = starts.get(m.id);
+              return s ? { ...m, position: { x: s.x + dx, y: s.y + dy } } : m;
+            }));
+            if (!throttled) {
+              lastDragSend.current = now;
+              const positions = [...starts.entries()].map(([uid, s]) => ({ uid, x: s.x + dx, y: s.y + dy }));
+              positions.push({ uid: n.id, x: n.position.x, y: n.position.y });
+              sendDragPositions(positions);
+            }
+            return;
+          }
+          if (!throttled && (n.type === "vm" || n.type === "passive")) {
+            lastDragSend.current = now;
+            const abs = (n as any).positionAbsolute ?? n.position;
+            sendDragPositions([{ uid: n.id, x: abs.x, y: abs.y }]);
+          }
         }}
         onSelectionDragStart={() => { interacting.current = true; }}
         onNodeDragStop={async (_, n) => {
@@ -609,7 +635,8 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       </ReactFlow>
 
       {/* Floating top-left actions */}
-      <div className="absolute left-3 top-3 z-30 flex gap-2">
+      <div className="absolute left-3 top-3 z-30 flex flex-col items-start gap-1.5">
+        <div className="flex gap-2">
         <motion.div whileHover={{ scale: 1.03 }} whileTap={{ scale: 0.97 }}>
           <Button size="sm" className="rounded-full bg-neutral-900 text-white shadow-lg dark:bg-white dark:text-neutral-900" onPress={() => setCreateOpen(true)}>
             <CirclePlus className="size-4" /> New Node
@@ -620,6 +647,11 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
             <Gear className="size-4" /> Config
           </Button>
         </motion.div>
+        </div>
+        <div className="flex items-center gap-1.5 rounded-full bg-white/85 px-2.5 py-1 text-[11px] text-neutral-500 shadow backdrop-blur dark:bg-neutral-800/85 dark:text-neutral-300" role="status" aria-label={`${onlineCount} ${onlineCount === 1 ? "device" : "devices"} online`}>
+          <span className="size-1.5 rounded-full bg-green-500" aria-hidden />
+          {onlineCount} {onlineCount === 1 ? "device" : "devices"} online
+        </div>
       </div>
 
       {/* Floating top-right actions */}

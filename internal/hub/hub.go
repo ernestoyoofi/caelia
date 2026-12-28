@@ -18,6 +18,12 @@ func (h *Hub) Subscribe() chan []byte {
 	return c
 }
 
+func (h *Hub) Count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs)
+}
+
 func (h *Hub) Unsubscribe(c chan []byte) {
 	h.mu.Lock()
 	delete(h.subs, c)

@@ -49,6 +49,8 @@ type Server struct {
 	mu           sync.Mutex
 	nodeLocks    map[string]*sync.Mutex
 	stopping     map[string]bool
+	guestOff     map[string]bool
+	watchCancel  map[string]context.CancelFunc
 	flapCancel   map[string]context.CancelFunc
 	exportMu     sync.Mutex // held during a frozen export
 	exportActive bool
@@ -57,7 +59,7 @@ type Server struct {
 
 func NewServer(st *store.Store, a *auth.Service, h *hub.Hub, r *qemu.Runner, ar *archive.Manager, dataDir, webDir string) *Server {
 	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, BaseDir: r.BaseDir, WebDir: webDir,
-		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, flapCancel: map[string]context.CancelFunc{}}
+		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}}
 	r.OnEvent = func(kind, uid, msg string) { s.Emit(kind, uid, msg) }
 	return s
 }
@@ -966,6 +968,10 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	n.PID = s.Runner.PID(n.UID)
 	n.ObservedState = "running"
 	_ = s.Store.SaveNode(n)
+	s.mu.Lock()
+	delete(s.guestOff, n.UID)
+	s.mu.Unlock()
+	s.startQMPWatch(n.UID)
 	s.Emit("node_running", n.UID, n.Name+" berjalan (pid "+strconv.Itoa(n.PID)+")")
 	return nil
 }
@@ -1150,6 +1156,63 @@ func randHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
+
+// startQMPWatch subscribes to QMP events for a VM so a guest-initiated
+// poweroff (for example typing `poweroff` in its TTY) is recognised as a
+// normal shutdown instead of a crash that the reconciler would restart.
+func (s *Server) startQMPWatch(uid string) {
+	s.mu.Lock()
+	if _, ok := s.watchCancel[uid]; ok {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.watchCancel[uid] = cancel
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			delete(s.watchCancel, uid)
+			s.mu.Unlock()
+		}()
+		_ = ctx
+		s.Runner.WatchEvents(uid, func(guest bool) {
+			if !guest {
+				return
+			}
+			s.mu.Lock()
+			s.guestOff[uid] = true
+			s.mu.Unlock()
+			lock := s.nodeLock(uid)
+			if !lock.TryLock() {
+				return
+			}
+			defer lock.Unlock()
+			n, err := s.Store.GetNode(uid)
+			if err != nil {
+				return
+			}
+			if n.ObservedState != "running" && n.ObservedState != "paused" {
+				return
+			}
+			n.DesiredPower = "off"
+			n.ObservedState = "stopped"
+			n.PID = 0
+			_ = s.Store.SaveNode(n)
+			s.Emit("node_stopped", uid, n.Name+" powered off from inside the guest")
+		})
+	}()
+}
+
+func (s *Server) stopQMPWatch(uid string) {
+	s.mu.Lock()
+	cancel, ok := s.watchCancel[uid]
+	s.mu.Unlock()
+	if ok {
+		cancel()
+	}
+}
+
 // Reconcile adopts still-running QEMUs after a backend restart and retries
 // desired-on nodes at most twice; manual Start resets the counter.
 func (s *Server) Reconcile(ctx context.Context) {
@@ -1163,6 +1226,7 @@ func (s *Server) Reconcile(ctx context.Context) {
 			n.PID = pid
 			n.ObservedState = "running"
 			_ = s.Store.SaveNode(&n)
+			s.startQMPWatch(n.UID)
 			s.Emit("reconciled", n.UID, n.Name+" adopted as running (backend recovered, QEMU stayed alive)")
 			continue
 		}
@@ -1216,7 +1280,7 @@ func (s *Server) sampleOnce(ctx context.Context) {
 		if n.ObservedState == "running" {
 			if !s.Runner.Alive(n.UID) {
 				s.mu.Lock()
-				intentional := s.stopping[n.UID]
+				intentional := s.stopping[n.UID] || s.guestOff[n.UID]
 				s.mu.Unlock()
 				if !intentional {
 					n.ObservedState = "crashed"
@@ -1315,9 +1379,49 @@ func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.CloseNow()
 	ch := s.Hub.Subscribe()
-	defer s.Hub.Unsubscribe(ch)
+	defer func() {
+		s.Hub.Unsubscribe(ch)
+		s.broadcastPresence()
+	}()
+	s.broadcastPresence()
+	// Client -> server: ephemeral drag positions relayed to every other
+	// client in realtime (not persisted; the resting position is saved by
+	// the usual PATCH on drag stop).
+	go func() {
+		for {
+			_, data, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			var msg struct {
+				Type      string `json:"type"`
+				Positions []struct {
+					UID string  `json:"uid"`
+					X   float64 `json:"x"`
+					Y   float64 `json:"y"`
+				} `json:"positions"`
+			}
+			if json.Unmarshal(data, &msg) != nil || msg.Type != "dragpos" || len(msg.Positions) == 0 || len(msg.Positions) > 64 {
+				continue
+			}
+			clean := make([]map[string]any, 0, len(msg.Positions))
+			for _, p := range msg.Positions {
+				if p.UID == "" {
+					continue
+				}
+				clean = append(clean, map[string]any{"uid": p.UID, "x": p.X, "y": p.Y})
+			}
+			if len(clean) == 0 {
+				continue
+			}
+			b, _ := json.Marshal(map[string]any{"type": "dragpos", "positions": clean})
+			s.Hub.Broadcast(b)
+		}
+	}()
 	// initial snapshot (same payload as GET /api/workspace, incl. profiles)
-	b, _ := json.Marshal(map[string]any{"type": "snapshot", "workspace": s.workspacePayload()})
+	payload := s.workspacePayload()
+	payload["online"] = s.Hub.Count()
+	b, _ := json.Marshal(map[string]any{"type": "snapshot", "workspace": payload})
 	_ = c.Write(r.Context(), websocket.MessageText, b)
 	for {
 		select {
@@ -1329,6 +1433,11 @@ func (s *Server) handleWSEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *Server) broadcastPresence() {
+	b, _ := json.Marshal(map[string]any{"type": "presence", "online": s.Hub.Count()})
+	s.Hub.Broadcast(b)
 }
 
 func (s *Server) handleWSTTY(w http.ResponseWriter, r *http.Request) {

@@ -450,6 +450,34 @@ func (r *Runner) QMPStatus(uid string) (string, bool) {
 	return "", false
 }
 
+// WatchEvents blocks reading QMP events for a VM until the connection
+// closes. It reports SHUTDOWN events (guest=true when the guest itself
+// powered off, for example via `poweroff` in its TTY console, as opposed
+// to a host-initiated quit/crash).
+func (r *Runner) WatchEvents(uid string, onShutdown func(guest bool)) {
+	c, err := r.qmp(uid)
+	if err != nil {
+		return
+	}
+	defer c.conn.Close()
+	for {
+		m, err := c.recv()
+		if err != nil {
+			return
+		}
+		ev, _ := m["event"].(string)
+		if ev == "SHUTDOWN" {
+			guest := false
+			if data, ok := m["data"].(map[string]any); ok {
+				if g, ok := data["guest"].(bool); ok {
+					guest = g
+				}
+			}
+			onShutdown(guest)
+		}
+	}
+}
+
 func (r *Runner) QMPSend(uid, cmd string) error {
 	c, err := r.qmp(uid)
 	if err != nil {

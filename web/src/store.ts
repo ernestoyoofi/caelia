@@ -27,6 +27,9 @@ interface State {
   createOpen: boolean;
   configOpen: boolean;
   consoleUid: string | null;
+  consoleOpen: boolean;
+  dragPos: Record<string, { x: number; y: number }>;
+  onlineCount: number;
   tourStep: number; // -1 hidden
   theme: "system" | "light" | "dark";
   resolvedTheme: "light" | "dark";
@@ -44,6 +47,8 @@ interface State {
   setCreateOpen: (b: boolean) => void;
   setConfigOpen: (b: boolean) => void;
   setConsoleUid: (u: string | null) => void;
+  setDragPos: (positions: { uid: string; x: number; y: number }[]) => void;
+  setOnlineCount: (n: number) => void;
   setTourStep: (n: number) => void;
   setSelectedUids: (uids: string[]) => void;
   setTheme: (t: "system" | "light" | "dark") => void;
@@ -79,6 +84,9 @@ export const useStore = create<State>((set) => ({
   createOpen: false,
   configOpen: false,
   consoleUid: null,
+  consoleOpen: false,
+  dragPos: {},
+  onlineCount: 1,
   tourStep: -1,
   theme: initialTheme(),
   resolvedTheme: "light",
@@ -106,7 +114,18 @@ export const useStore = create<State>((set) => ({
   setPendingCable: (pendingCable) => set({ pendingCable }),
   setCreateOpen: (createOpen) => set({ createOpen }),
   setConfigOpen: (configOpen) => set({ configOpen }),
-  setConsoleUid: (consoleUid) => set({ consoleUid }),
+  // setConsoleUid(uid) opens that session; setConsoleUid(null) only hides
+  // the terminal. The session (xterm buffer + websocket) stays alive so
+  // reopening returns to the previous scrollback instead of a fresh boot.
+  setConsoleUid: (consoleUid) =>
+    set((s) => (consoleUid ? { consoleUid, consoleOpen: true } : { ...s, consoleOpen: false })),
+  setOnlineCount: (onlineCount) => set({ onlineCount }),
+  setDragPos: (positions) =>
+    set((s) => {
+      const next = { ...s.dragPos };
+      for (const p of positions) next[p.uid] = { x: p.x, y: p.y };
+      return { dragPos: next };
+    }),
   setTourStep: (tourStep) => set({ tourStep }),
   setSelectedUids: (selectedUids) => set({ selectedUids }),
   setTheme: (theme) => {
