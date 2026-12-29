@@ -9,6 +9,8 @@ import Xmark from "@gravity-ui/icons/Xmark";
 import Lock from "@gravity-ui/icons/Lock";
 import TerminalIcon from "@gravity-ui/icons/Terminal";
 import { api } from "../api";
+import { allowedMedia, mediaInfo, portSpeed } from "../cabling";
+import { ConfirmModal, type ConfirmRequest } from "./Modals";
 import { useStore, nodeByUid, linkById, type MetricPoint } from "../store";
 import { stateColor } from "./NodeCard";
 import type { Link } from "../types";
@@ -121,9 +123,17 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const [name, setName] = useState("");
   const [customOpts, setCustomOpts] = useState<string | null>(null);
   const [imageName, setImageName] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [cpuDraft, setCpuDraft] = useState<number>(1);
+  const [ramDraft, setRamDraft] = useState<number>(512);
+  const [diskSize, setDiskSize] = useState("8");
   const [baseImages, setBaseImages] = useState<{ name: string; size: number }[]>([]);
   const [disks, setDisks] = useState<{ name: string; size: number; backing_file?: string; is_boot_disk?: boolean }[]>([]);
+  useEffect(() => {
+    const n = selectedUid ? ws?.nodes.find((x) => x.uid === selectedUid) : undefined;
+    if (n) { setCpuDraft(n.cpu); setRamDraft(n.ram_mb); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedUid]);
   useEffect(() => {
     if (!selectedUid) return;
     api.baseImages().then((list: any) => { if (Array.isArray(list)) setBaseImages(list); }).catch(() => { /* keep */ });
@@ -171,19 +181,6 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
     }
   };
 
-  const connectHere = async (portId: string) => {
-    if (!pending) return;
-    try {
-      await api.createLink({
-        source: { node_id: pending.fromUid, port_id: pending.fromPort },
-        target: { node_id: node.uid, port_id: portId },
-        media: { profile: "cat6-1g", rate_mbps: 1000, tx_dbm: 0, rx_dbm: 0, loss_db: 0, rx_sensitivity_dbm: -24, flapping: false },
-      });
-      toast("Cable connected", "success");
-      setPending(null);
-      await onChanged();
-    } catch (e: any) { toast(e.message, "error"); }
-  };
 
   return (
     <motion.aside
@@ -295,7 +292,15 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
             value={node.image || "__none__"}
             onChange={(v) => {
               const name = String(v ?? "");
-              void act(() => api.patchNode(node.uid, { image: name === "__none__" ? "" : name }), "Base image updated");
+              const target = name === "__none__" ? "" : name;
+              if (target === (node.image ?? "")) return;
+              setConfirmReq({
+                title: "Change base image?",
+                message: `The base image of ${node.name} changes to "${target || "none"}". The existing disk overlay keeps its current backing until it is reset (Reset disk to base).`,
+                confirmLabel: "Change image",
+                danger: false,
+                run: async () => { await act(() => api.patchNode(node.uid, { image: target }), "Base image updated"); },
+              });
             }}
           >
             <Select.Trigger>
@@ -334,19 +339,62 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                   {d.is_boot_disk ? <Chip size="sm" variant="soft">boot</Chip> : null}
                 </div>
                 <p className="mt-0.5 truncate text-[11px] text-neutral-500">
-                  {fmtBytes(d.size)}{d.backing_file ? ` · backing ${d.backing_file.split("/").pop()}` : ""}
+                  {fmtBytes(d.size)}{d.backing_file ? ` · backing ${d.backing_file.split("/").pop()}` : ""} · {(d as any).mounted === false ? "unmounted" : "mounted"}
                 </p>
+                {!d.is_boot_disk ? (
+                  <div className="mt-1.5 flex gap-1.5">
+                    <Button size="sm" variant="secondary" className="rounded-full" isDisabled={on} onPress={async () => {
+                      const list = (node.unmounted_disks ?? []).filter((x) => x !== d.name);
+                      if ((d as any).mounted !== false) list.push(d.name);
+                      try {
+                        await api.patchNode(node.uid, { unmounted_disks: list });
+                        toast((d as any).mounted === false ? "Disk mounted (applies at next start)" : "Disk unmounted", "success");
+                        await onChanged();
+                        setDisks(await api.disks(node.uid));
+                      } catch (e: any) { toast(e.message, "error"); }
+                    }}>
+                      {(d as any).mounted === false ? "Mount" : "Unmount"}
+                    </Button>
+                    <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={on || (d as any).mounted !== false} onPress={() => setConfirmReq({
+                      title: "Delete this disk?",
+                      message: `The virtual disk ${d.name} of ${node.name} will be permanently deleted.`,
+                      confirmLabel: "Delete disk",
+                      run: async () => {
+                        try {
+                          await api.deleteDisk(node.uid, d.name);
+                          toast("Disk deleted", "success");
+                          await onChanged();
+                          setDisks(await api.disks(node.uid));
+                        } catch (e: any) { toast(e.message, "error"); }
+                      },
+                    })}>
+                      Delete
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ))}
-            <div className="flex items-center gap-2 pt-0.5">
-              <span title="Multi-disk support is a planned feature">
-                <Button size="sm" variant="secondary" className="rounded-full" isDisabled>
-                  Add new disk
-                </Button>
-              </span>
-              <Chip size="sm" variant="soft" color="warning">next feature</Chip>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <Select className="w-[110px]" aria-label="New disk size" value={diskSize} onChange={(v) => setDiskSize(String(v ?? "8"))}>
+                <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                <Select.Popover><ListBox>
+                  {["4", "8", "20", "50", "100"].map((s) => (
+                    <ListBox.Item key={s} id={s} textValue={`${s} GB`}>{s} GB<ListBox.ItemIndicator /></ListBox.Item>
+                  ))}
+                </ListBox></Select.Popover>
+              </Select>
+              <Button size="sm" variant="secondary" className="rounded-full" isDisabled={on} onPress={async () => {
+                try {
+                  await api.addDisk(node.uid, parseInt(diskSize, 10) || 8);
+                  toast(`Disk created (${diskSize} GB, unmounted)`, "success");
+                  await onChanged();
+                  setDisks(await api.disks(node.uid));
+                } catch (e: any) { toast(e.message, "error"); }
+              }}>
+                Add new disk
+              </Button>
             </div>
-            <p className="text-[11px] leading-relaxed text-neutral-400">Node disks are per-node overlays on the base image and are removed together with the node.</p>
+            <p className="text-[11px] leading-relaxed text-neutral-400">New disks start unmounted. Mount one to attach it at the next start; unmounted disks do not consume a drive slot and can be deleted. Node disks are removed together with the node.</p>
           </div>
 
           <SectionTitle>Boot priority</SectionTitle>
@@ -401,7 +449,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           <SectionTitle>Ports &amp; cabling</SectionTitle>
           {pending && pending.fromUid !== node.uid ? (
             <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-              Pick a port on this node to finish connecting the cable.
+              Click this node on the canvas to finish connecting the cable.
             </p>
           ) : null}
           <div className="space-y-2">
@@ -420,6 +468,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                     <div className="flex justify-between"><dt>Guest interface</dt><dd className="mono">{p.guest_iface} (as virtual)</dd></div>
                     {p.mac ? <div className="flex justify-between"><dt>MAC</dt><dd className="mono">{p.mac}</dd></div> : null}
                     <div className="flex justify-between"><dt>IP</dt><dd className="text-neutral-400">guest-managed</dd></div>
+                    <div className="flex justify-between"><dt>Speed</dt><dd>{portSpeed(p) ? `${portSpeed(p)} Mbps` : "-"}</dd></div>
                     <div className="flex justify-between"><dt>PCI</dt><dd className="mono">{p.pci_addr}</dd></div>
                     {p.host_if ? <div className="flex justify-between"><dt>host_if</dt><dd className="mono">{p.host_if}</dd></div> : null}
                     {p.kind === "combo" ? <div className="flex justify-between"><dt>Active side</dt><dd>{p.active_socket ?? "not selected"}</dd></div> : null}
@@ -430,7 +479,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                         Connected to <b>{peer.node?.name}</b> ({peer.port?.ui_label}) · {peer.link.state}
                       </span>
                     ) : pending && pending.fromUid !== node.uid ? (
-                      <Button size="sm" className="rounded-full" onPress={() => void connectHere(p.port_id)}>Connect here</Button>
+                      <span className="text-[12px] text-amber-700 dark:text-amber-300">Click this node on the canvas to finish the cable (first free compatible port is used).</span>
                     ) : (
                       <Button size="sm" variant="secondary" className="rounded-full" onPress={() => {
                         setPending({ fromUid: node.uid, fromPort: p.port_id });
@@ -459,9 +508,41 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                 value={customOpts ?? node.custom_qemu_opts ?? ""}
                 onChange={(e) => setCustomOpts(e.target.value)}
               />
-              <Button size="sm" variant="secondary" className="mt-1.5 rounded-full" onPress={() => void act(() => api.patchNode(node.uid, { custom_qemu_opts: customOpts ?? "" }), "QEMU options saved")}>
+              <Button size="sm" variant="secondary" className="mt-1.5 rounded-full" onPress={() => setConfirmReq({
+                  title: "Save QEMU options?",
+                  message: `Custom QEMU options modify the hardware definition of ${node.name} and apply on the next start.`,
+                  confirmLabel: "Save options",
+                  danger: false,
+                  run: async () => { await act(() => api.patchNode(node.uid, { custom_qemu_opts: customOpts ?? "" }), "QEMU options saved"); },
+                })}>
                 Save options
               </Button>
+            </>
+          ) : null}
+
+          {node.type === "compute" ? (
+            <>
+              <SectionTitle>Resources</SectionTitle>
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="block">
+                  <span className="mb-1 block text-[12px] text-neutral-500">vCPU</span>
+                  <input type="number" min={1} className="w-20 rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={cpuDraft} onChange={(e) => setCpuDraft(parseInt(e.target.value, 10) || 1)} aria-label="vCPU count" />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[12px] text-neutral-500">RAM (MB)</span>
+                  <input type="number" min={128} step={128} className="w-24 rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={ramDraft} onChange={(e) => setRamDraft(parseInt(e.target.value, 10) || 128)} aria-label="RAM in MB" />
+                </label>
+                <Button size="sm" variant="secondary" className="rounded-full" isDisabled={on || (cpuDraft === node.cpu && ramDraft === node.ram_mb)} onPress={() => setConfirmReq({
+                  title: "Upgrade hardware resources?",
+                  message: `${node.name} will change to ${cpuDraft} vCPU and ${ramDraft} MB RAM at the next start. Host capacity is ${ws?.host?.cpu_count ?? "?"} vCPU / ${ws?.host?.ram_mb ? Math.round(ws.host.ram_mb) : "?"} MB.`,
+                  confirmLabel: "Apply resources",
+                  danger: false,
+                  run: async () => { await act(() => api.patchNode(node.uid, { cpu: cpuDraft, ram_mb: ramDraft }), "CPU/RAM updated"); },
+                })}>
+                  Apply
+                </Button>
+              </div>
+              <p className="mt-1 text-[11px] text-neutral-400">Compute nodes may upgrade CPU/RAM within host capacity. Ports stay locked to the profile.</p>
             </>
           ) : null}
 
@@ -478,23 +559,20 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           </div>
 
           <div className="mb-4 mt-5 border-t border-neutral-100 pt-3 dark:border-neutral-800">
-            {confirmDelete ? (
-              <div className="rounded-xl bg-red-50 p-3 dark:bg-red-950/40">
-                <p className="text-[13px] text-red-800 dark:text-red-200">Delete only this node? Twin nodes are not affected. Its disk overlay will also be removed.</p>
-                <div className="mt-2 flex gap-2">
-                  <Button size="sm" variant="danger" className="rounded-full" onPress={() => void act(async () => { await api.deleteNode(node.uid); close(); }, "Node deleted")}>Yes, delete</Button>
-                  <Button size="sm" variant="secondary" className="rounded-full" onPress={() => setConfirmDelete(false)}>Cancel</Button>
-                </div>
-              </div>
-            ) : (
-              <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={deleteBlocked} onPress={() => setConfirmDelete(true)}>
+            
+              <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={deleteBlocked} onPress={() => setConfirmReq({
+                  title: "Delete this node?",
+                  message: `Only ${node.name} will be deleted, including its disk overlay. Twin nodes with the same name are not affected.`,
+                  confirmLabel: "Delete node",
+                  run: async () => { await act(async () => { await api.deleteNode(node.uid); close(); }, "Node deleted"); },
+                })}>
                 <TrashBin className="size-4" /> Delete node
               </Button>
-            )}
             {deleteBlocked ? <p className="mt-1 text-[12px] text-neutral-400">Shut the node down first to delete it.</p> : null}
           </div>
         </div>
       </div>
+      <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
     </motion.aside>
   );
 }
@@ -517,6 +595,10 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
   const dstPort = dst?.ports.find((p) => p.port_id === link.target.port_id);
   const [media, setMedia] = useState<Link["media"]>(link.media);
   const sheet = useSheetResize();
+  const allowed = src && dst && srcPort && dstPort ? allowedMedia(src, srcPort, dst, dstPort) : [];
+  const mediaKind = mediaInfo(media.profile)?.kind;
+  const showDbm = mediaKind === "fiber" || src?.type === "passive" || dst?.type === "passive";
+  const colorOptions = ["", "#111827", "#2563eb", "#1a7f37", "#d97706", "#c0392b", "#7c3aed"];
   const rx = media.rx_dbm || (media.tx_dbm ? media.tx_dbm - media.loss_db : 0);
   const margin = rx - (media.rx_sensitivity_dbm || -24);
 
@@ -567,7 +649,7 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
               </Select.Trigger>
               <Select.Popover>
                 <ListBox>
-                  {MEDIA_OPTIONS.map(([id, label]) => (
+                  {(allowed.length ? allowed.map((m) => [m.id, m.label] as [string, string]) : MEDIA_OPTIONS).map(([id, label]) => (
                     <ListBox.Item key={id} id={id} textValue={label}>
                       {label}
                       <ListBox.ItemIndicator />
@@ -578,6 +660,32 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
             </Select>
           </label>
           <NumField label="Rate (Mbps)" value={media.rate_mbps} onChange={(v) => setMedia({ ...media, rate_mbps: v })} />
+          {srcPort && dstPort ? (
+            <p className="text-[11px] text-neutral-400">
+              Slowest port on this cable: {Math.min(portSpeed(srcPort) || Infinity, portSpeed(dstPort) || Infinity) === Infinity ? "unlimited" : `${Math.min(portSpeed(srcPort) || Infinity, portSpeed(dstPort) || Infinity)} Mbps`} ({srcPort.kind} &lt;-&gt; {dstPort.kind})
+            </p>
+          ) : null}
+          <div>
+            <span className="mb-1 block text-[12px] text-neutral-500">Cable color</span>
+            <div className="flex flex-wrap gap-1.5">
+              {colorOptions.map((c) => (
+                <button
+                  key={c || "auto"}
+                  type="button"
+                  aria-label={c ? `Color ${c}` : "Color by status"}
+                  title={c || "By status"}
+                  className={`size-6 cursor-pointer rounded-full border ${link.color === c ? "ring-2 ring-neutral-900 ring-offset-1 dark:ring-neutral-100" : "border-neutral-300 dark:border-neutral-600"}`}
+                  style={{ background: c || "linear-gradient(90deg,#111827 50%,#9ca3af 50%)" }}
+                  onClick={async () => {
+                    try { await api.patchLink(link.id, { color: c }); await onChanged(); }
+                    catch (e: any) { toast(e.message, "error"); }
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          {showDbm ? (
+            <>
           <NumField label="Tx (dBm)" step="0.1" value={media.tx_dbm} onChange={(v) => setMedia({ ...media, tx_dbm: v })} />
           <NumField label="Rx (dBm)" step="0.1" value={media.rx_dbm} onChange={(v) => setMedia({ ...media, rx_dbm: v })} />
           <NumField label="Loss (dB)" step="0.1" value={media.loss_db} onChange={(v) => setMedia({ ...media, loss_db: v })} />
@@ -592,6 +700,9 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
             Optical margin: <b style={{ color: margin < 0 ? "#c0392b" : margin < 3 ? "#d97706" : "#1a7f37" }}>{margin.toFixed(1)} dB</b>.
             {" "}Below 0 dB the link goes LOS/flapping. Below 3 dB, packet loss grows gradually on this media segment.
           </p>
+            </>
+          ) : null}
+
           <div className="rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-800/60">
             <Checkbox isSelected={media.flapping} onChange={(v) => setMedia({ ...media, flapping: v })}>
               <Checkbox.Content>

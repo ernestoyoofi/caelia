@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Button, Card, Checkbox, Label, ListBox, Select } from "@heroui/react";
+import { Button, Card, Checkbox, Label, ListBox, Modal, Select } from "@heroui/react";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
@@ -152,6 +152,50 @@ const stepVariants = {
   exit: (d: number) => ({ x: d > 0 ? -44 : 44, opacity: 0 }),
 };
 
+
+export interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  run: () => Promise<void> | void;
+}
+
+// Shared HeroUI confirmation dialog for destructive or hardware-changing
+// actions (delete node/group/file, base image change, QEMU options,
+// CPU/RAM upgrade, logout). Every caller gets the same warning widget.
+export function ConfirmModal({ request, onClose }: { request: ConfirmRequest | null; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    if (!request) return;
+    setBusy(true);
+    try { await request.run(); onClose(); } catch { /* caller already toasted */ } finally { setBusy(false); }
+  };
+  return (
+    <Modal>
+      <Modal.Backdrop isOpen={request !== null} onOpenChange={(v) => { if (!v) onClose(); }}>
+        <Modal.Container>
+          <Modal.Dialog className="sm:max-w-[420px]">
+            <Modal.CloseTrigger />
+            <Modal.Header>
+              <Modal.Heading>{request?.title ?? ""}</Modal.Heading>
+            </Modal.Header>
+            <Modal.Body>
+              <p className="text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-300">{request?.message}</p>
+            </Modal.Body>
+            <Modal.Footer>
+              <Button variant="secondary" slot="close" isDisabled={busy}>Cancel</Button>
+              <Button variant={request?.danger === false ? "primary" : "danger"} isDisabled={busy} onPress={() => void run()}>
+                {busy ? "Working..." : request?.confirmLabel ?? "Delete"}
+              </Button>
+            </Modal.Footer>
+          </Modal.Dialog>
+        </Modal.Container>
+      </Modal.Backdrop>
+    </Modal>
+  );
+}
+
 export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> }) {
   const open = useStore((s) => s.createOpen);
   const setOpen = useStore((s) => s.setCreateOpen);
@@ -300,22 +344,28 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
             className="relative max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-3xl bg-white shadow-2xl dark:bg-neutral-900 dark:text-neutral-100"
           >
             <div className="flex items-center gap-3 px-5 pt-5">
-              {step > 0 ? (
-                <button
-                  type="button"
-                  aria-label="Back"
-                  className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-neutral-200 transition hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                  onClick={back}
-                >
-                  <ArrowLeft className="size-4" />
-                </button>
-              ) : (
-                <span className="size-9 shrink-0" aria-hidden />
-              )}
-              <div className="min-w-0 flex-1">
+              <AnimatePresence initial={false}>
+                {step > 0 ? (
+                  <motion.button
+                    key="backbtn"
+                    type="button"
+                    aria-label="Back"
+                    layout
+                    initial={{ opacity: 0, x: -12, scale: 0.8 }}
+                    animate={{ opacity: 1, x: 0, scale: 1 }}
+                    exit={{ opacity: 0, x: -12, scale: 0.8 }}
+                    transition={{ duration: 0.2, ease: "easeOut" }}
+                    className="z-10 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-neutral-200 bg-white transition hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
+                    onClick={back}
+                  >
+                    <ArrowLeft className="size-4" />
+                  </motion.button>
+                ) : null}
+              </AnimatePresence>
+              <motion.div layout transition={{ layout: { duration: 0.25, ease: "easeOut" } }} className="min-w-0 flex-1">
                 <h2 className="text-[17px] font-semibold tracking-tight">New Node</h2>
                 <p className="text-[12px] text-neutral-400">Step {step + 1} of 3</p>
-              </div>
+              </motion.div>
               <button type="button" aria-label="Close" className="cursor-pointer rounded-full p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={() => setOpen(false)}>
                 <Xmark className="size-4" />
               </button>
@@ -603,6 +653,7 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
   const [encrypt, setEncrypt] = useState(false);
   const [busy, setBusy] = useState(false);
   const [jobMsg, setJobMsg] = useState("");
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [openKeyFile, setOpenKeyFile] = useState<File | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
@@ -732,7 +783,11 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
                         <span className="mono min-w-0 flex-1 truncate text-[12px]">{a.name}</span>
                         <span className="text-[11px] text-neutral-400">{fmtSize(a.size)}</span>
                         <Button size="sm" variant="secondary" className="rounded-full" onPress={() => { window.location.href = `/api/archives/${encodeURIComponent(a.name)}/download`; }}>Download</Button>
-                        <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={async () => { await api.deleteArchive(a.name); await load(); toast("Archive deleted", "success"); }}>Delete</Button>
+                        <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => setConfirmReq({
+                            title: "Delete archive?",
+                            message: `The archive ${a.name} on this host will be permanently deleted.`,
+                            run: async () => { await api.deleteArchive(a.name); await load(); toast("Archive deleted", "success"); },
+                          })}>Delete</Button>
                       </li>
                     ))}
                   </ul>
@@ -764,10 +819,14 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
                       <li key={im.name} className="flex items-center gap-2 px-3 py-2">
                         <span className="mono min-w-0 flex-1 truncate text-[12px]">{im.name}</span>
                         <span className="text-[11px] text-neutral-400">{fmtSize(im.size)}</span>
-                        <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={async () => {
-                          try { await api.deleteBaseImage(im.name); toast("Image deleted", "success"); await load(); }
-                          catch (e: any) { toast(e.message, "error"); }
-                        }}>Delete</Button>
+                        <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => setConfirmReq({
+                          title: "Delete base image?",
+                          message: `The base image ${im.name} on this host will be permanently deleted. Nodes using it as their template will fail to start until it is replaced.`,
+                          run: async () => {
+                            try { await api.deleteBaseImage(im.name); toast("Image deleted", "success"); await load(); }
+                            catch (e: any) { toast(e.message, "error"); }
+                          },
+                        })}>Delete</Button>
                       </li>
                     ))}
                   </ul>
@@ -795,11 +854,16 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
                 <p className="pb-4 text-[13px] text-neutral-500">Loading folder summary...</p>
               )}
             </div>
+            <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
           </motion.aside>
         </>
       ) : null}
     </AnimatePresence>
   );
+}
+
+export function ConfigConfirmHost({ request, onClose }: { request: ConfirmRequest | null; onClose: () => void }) {
+  return <ConfirmModal request={request} onClose={onClose} />;
 }
 
 export function TerminalModal() {

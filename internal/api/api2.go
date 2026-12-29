@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"regexp"
+	"sort"
 	"os/exec"
 	"encoding/json"
 	"fmt"
@@ -26,6 +28,7 @@ type linkReq struct {
 	Source store.End   `json:"source"`
 	Target store.End   `json:"target"`
 	Media  store.Media `json:"media"`
+	Color  string      `json:"color,omitempty"`
 }
 
 func defaultMedia() store.Media {
@@ -47,6 +50,14 @@ func (s *Server) validateLinkEnds(req linkReq) (src, dst *store.Node, err error)
 	if !portExists(dst, req.Target.PortID) {
 		return nil, nil, fmt.Errorf("target port %s does not exist on %s", req.Target.PortID, dst.Name)
 	}
+	srcPort := findPort(src, req.Source.PortID)
+	dstPort := findPort(dst, req.Target.PortID)
+	if srcPort == nil || dstPort == nil {
+		return nil, nil, fmt.Errorf("port not found on node")
+	}
+	if err := validateCabling(src, *srcPort, dst, *dstPort, req.Media); err != nil {
+		return nil, nil, err
+	}
 	links, _ := s.Store.Links()
 	for _, l := range links {
 		if (l.Source.NodeID == req.Source.NodeID && l.Source.PortID == req.Source.PortID) ||
@@ -58,6 +69,68 @@ func (s *Server) validateLinkEnds(req linkReq) (src, dst *store.Node, err error)
 		}
 	}
 	return src, dst, nil
+}
+
+func findPort(n *store.Node, pid string) *store.Port {
+	for i := range n.Ports {
+		if n.Ports[i].PortID == pid {
+			return &n.Ports[i]
+		}
+	}
+	return nil
+}
+
+// validateCabling enforces fixed physical port types and hardware speed
+// limits: an SFP port only mates with SFP, copper with copper (or a media
+// converter's copper side), and the cable rate may not exceed the slowest
+// endpoint's rated speed.
+func validateCabling(src *store.Node, sp store.Port, dst *store.Node, dp store.Port, media store.Media) error {
+	if !store.PortsCompatible(sp, dp) {
+		return fmt.Errorf("incompatible port types: %s (%s) cannot cable to %s (%s)", sp.Label, sp.Kind, dp.Label, dp.Kind)
+	}
+	cap := store.LinkSpeedCap(sp, dp)
+	info, known := store.MediaProfiles[media.Profile]
+	rate := media.RateMbps
+	if rate == 0 && known {
+		rate = info.RateMbps
+	}
+	if cap > 0 && rate > cap {
+		return fmt.Errorf("cable rate %d Mbps exceeds the slowest port on this link (%d Mbps)", rate, cap)
+	}
+	if known {
+		fiberPort := func(pp store.Port) bool {
+			return pp.Kind == "sfp" || pp.Kind == "sfp+" || pp.Kind == "combo"
+		}
+		copperPort := func(pp store.Port) bool {
+			return pp.Kind == "ethernet" || pp.Kind == "rj45" || pp.Kind == "combo"
+		}
+		passive := store.IsPassive(src) || store.IsPassive(dst)
+		switch info.Kind {
+		case "fiber":
+			if !fiberPort(sp) && !fiberPort(dp) && !passive {
+				return fmt.Errorf("fiber media (%s) needs an SFP port or a media converter on this link", media.Profile)
+			}
+		case "copper":
+			if !copperPort(sp) && !copperPort(dp) && !passive {
+				return fmt.Errorf("copper media (%s) needs an ethernet port or a media converter on this link", media.Profile)
+			}
+		}
+		// Combo side follows the chosen media family.
+		for _, e := range []struct {
+			n *store.Node
+			p store.Port
+		}{{src, sp}, {dst, dp}} {
+			if e.p.Kind == "combo" {
+				sock := "rj45"
+				if info.Kind == "fiber" {
+					sock = "sfp"
+				}
+				_ = sock
+				_ = e.n
+			}
+		}
+	}
+	return nil
 }
 
 func portExists(n *store.Node, pid string) bool {
@@ -109,7 +182,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	if req.Media.RxDbm == 0 && req.Media.TxDbm != 0 {
 		req.Media.RxDbm = req.Media.TxDbm - req.Media.LossDb
 	}
-	l := store.Link{ID: "l-" + uuid.Must(uuid.NewV7()).String()[:8], Source: req.Source, Target: req.Target, Media: req.Media, State: "down"}
+	l := store.Link{ID: "l-" + uuid.Must(uuid.NewV7()).String()[:8], Source: req.Source, Target: req.Target, Media: req.Media, Color: req.Color, State: "down"}
 	if err := s.Store.SaveLink(&l); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -153,6 +226,7 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 		Source *store.End    `json:"source,omitempty"`
 		Target *store.End    `json:"target,omitempty"`
 		Media  *store.Media  `json:"media,omitempty"`
+		Color  *string       `json:"color,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, "invalid body")
@@ -179,6 +253,25 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 		cur.Media = *req.Media
 		if cur.Media.RxDbm == 0 && cur.Media.TxDbm != 0 {
 			cur.Media.RxDbm = cur.Media.TxDbm - cur.Media.LossDb
+		}
+	}
+	if req.Color != nil {
+		cur.Color = *req.Color
+	}
+	// Re-validate the resulting cabling (types, speeds, media family).
+	{
+		srcN, err1 := s.Store.GetNode(cur.Source.NodeID)
+		dstN, err2 := s.Store.GetNode(cur.Target.NodeID)
+		if err1 != nil || err2 != nil {
+			writeErr(w, 400, "link endpoint node not found")
+			return
+		}
+		if sp, dp := findPort(srcN, cur.Source.PortID), findPort(dstN, cur.Target.PortID); sp == nil || dp == nil {
+			writeErr(w, 400, "link endpoint port not found")
+			return
+		} else if err := validateCabling(srcN, *sp, dstN, *dp, cur.Media); err != nil {
+			writeErr(w, 400, err.Error())
+			return
 		}
 	}
 	if err := s.Store.SaveLink(cur); err != nil {
@@ -679,11 +772,19 @@ func (s *Server) handleListDisks(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				continue
 			}
+			nodeDoc, _ := s.Store.GetNode(uid)
+			mounted := true
+			if nodeDoc != nil {
+				for _, u := range nodeDoc.UnmountedDisks {
+					if u == e.Name() { mounted = false }
+				}
+			}
 			entry := map[string]any{
 				"name":         e.Name(),
 				"size":         fi.Size(),
 				"modified_at":  fi.ModTime().UTC().Format(time.RFC3339),
 				"is_boot_disk": e.Name() == "disk0.qcow2",
+				"mounted":      mounted,
 			}
 			if backing := qemuBackingFile(filepath.Join(dir, e.Name())); backing != "" {
 				entry["backing_file"] = backing
@@ -706,6 +807,128 @@ func qemuBackingFile(path string) string {
 		return ""
 	}
 	return info.BackingFilename
+}
+
+
+// mountedExtraDisks returns attached extra disk paths (everything except the
+// boot disk and unmounted disks), sorted by filename.
+func (s *Server) mountedExtraDisks(n *store.Node) []string {
+	dir := filepath.Join(s.DataDir, "nodes", n.UID)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	unmounted := map[string]bool{}
+	for _, u := range n.UnmountedDisks {
+		unmounted[u] = true
+	}
+	var names []string
+	for _, e := range ents {
+		if e.IsDir() || e.Name() == "disk0.qcow2" || unmounted[e.Name()] {
+			continue
+		}
+		if strings.HasSuffix(strings.ToLower(e.Name()), ".qcow2") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	paths := make([]string, 0, len(names))
+	for _, name := range names {
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	return paths
+}
+
+var diskNameRe = regexp.MustCompile(`^disk[0-9]+\.qcow2$`)
+
+func (s *Server) handleCreateDisk(w http.ResponseWriter, r *http.Request) {
+	if s.exportBusy() {
+		writeErr(w, 409, "export in progress, please wait")
+		return
+	}
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node not found")
+		return
+	}
+	if store.IsVM(n) && (s.Runner.Alive(uid) || n.ObservedState == "running" || n.ObservedState == "starting" || n.ObservedState == "paused") {
+		writeErr(w, 409, "shut the node down before adding a disk")
+		return
+	}
+	var req struct {
+		SizeGB int `json:"size_gb"`
+	}
+	_ = decode(r, &req)
+	size := req.SizeGB
+	if size == 0 {
+		size = 8
+	}
+	if size < 1 || size > 512 {
+		writeErr(w, 400, "size_gb must be between 1 and 512")
+		return
+	}
+	dir := filepath.Join(s.DataDir, "nodes", uid)
+	_ = os.MkdirAll(dir, 0o750)
+	idx := 1
+	for {
+		if _, err := os.Stat(filepath.Join(dir, fmt.Sprintf("disk%d.qcow2", idx))); os.IsNotExist(err) {
+			break
+		}
+		idx++
+	}
+	name := fmt.Sprintf("disk%d.qcow2", idx)
+	path := filepath.Join(dir, name)
+	cmd := exec.Command("qemu-img", "create", "-f", "qcow2", path, fmt.Sprintf("%dG", size))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		writeErr(w, 500, fmt.Sprintf("qemu-img create: %v: %s", err, strings.TrimSpace(string(out))))
+		return
+	}
+	// Keep the boot priority/disk state honest: new disks start unmounted
+	// only if the user mounts them; default is mounted=false via unmounted list.
+	n.UnmountedDisks = append(n.UnmountedDisks, name)
+	_ = s.Store.SaveNode(n)
+	s.Emit("disk_created", uid, fmt.Sprintf("%s: new disk %s (%dG) created (unmounted)", n.Name, name, size))
+	writeJSON(w, 201, map[string]any{"name": name, "size_gb": size, "mounted": false})
+}
+
+func (s *Server) handleDeleteDisk(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	name := filepath.Base(r.PathValue("name"))
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node not found")
+		return
+	}
+	if !diskNameRe.MatchString(name) || name == "disk0.qcow2" {
+		writeErr(w, 400, "only additional disks (disk1+) can be deleted; the boot disk stays")
+		return
+	}
+	if store.IsVM(n) && (s.Runner.Alive(uid) || n.ObservedState == "running" || n.ObservedState == "starting" || n.ObservedState == "paused") {
+		writeErr(w, 409, "shut the node down before deleting a disk")
+		return
+	}
+	mounted := true
+	for _, u := range n.UnmountedDisks {
+		if u == name { mounted = false }
+	}
+	if mounted {
+		writeErr(w, 409, "unmount the disk before deleting it")
+		return
+	}
+	path := filepath.Join(s.DataDir, "nodes", uid, name)
+	if err := os.Remove(path); err != nil {
+		writeErr(w, 404, "disk not found")
+		return
+	}
+	kept := n.UnmountedDisks[:0]
+	for _, u := range n.UnmountedDisks {
+		if u != name { kept = append(kept, u) }
+	}
+	n.UnmountedDisks = kept
+	_ = s.Store.SaveNode(n)
+	s.Emit("disk_deleted", uid, fmt.Sprintf("%s: disk %s deleted", n.Name, name))
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // ---------- Base images & storage (Config panel) ----------

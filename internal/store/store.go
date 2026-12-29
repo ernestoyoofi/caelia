@@ -23,6 +23,7 @@ type Port struct {
 	MAC          string `json:"mac"`
 	HostIf       string `json:"host_if"`
 	Slot         string `json:"slot"` // onboard|flexible_module|pcie_nic|custom
+	SpeedMbps    int    `json:"speed_mbps,omitempty"`
 	ActiveSocket string `json:"active_socket,omitempty"`
 }
 
@@ -40,7 +41,8 @@ type Node struct {
 	Profile        string   `json:"profile"`
 	ProfileVersion string   `json:"profile_version,omitempty"`
 	Image          string   `json:"image,omitempty"`
-	BootPriority   string   `json:"boot_priority,omitempty"` // disk|cd|network|menu (persisted, applied by multi-disk feature)
+	BootPriority   string   `json:"boot_priority,omitempty"` // disk|cd|network|menu
+	UnmountedDisks []string `json:"unmounted_disks,omitempty"` // disk filenames currently not attached
 	Firmware       string   `json:"firmware"` // bios|uefi
 	Machine        string   `json:"machine"`  // pc|q35
 	NICModel       string   `json:"nic_model"`
@@ -67,6 +69,7 @@ type Link struct {
 	Source End    `json:"source"`
 	Target End    `json:"target"`
 	Media  Media  `json:"media"`
+	Color  string `json:"color,omitempty"`
 	State  string `json:"state"` // up|down|degraded|los|flapping
 }
 

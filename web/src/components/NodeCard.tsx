@@ -9,6 +9,7 @@ import Lock from "@gravity-ui/icons/Lock";
 import type { CaeliaNode, Link } from "../types";
 import { useStore } from "../store";
 import { api } from "../api";
+import { ConfirmModal, type ConfirmRequest } from "./Modals";
 
 export function stateColor(state: string): string {
   switch (state) {
@@ -53,27 +54,26 @@ function Row({ k, v }: { k: string; v: string }) {
   );
 }
 
+export function portHandleClass(kind: string): string {
+  switch (kind) {
+    case "sfp": return "handle-sfp";
+    case "sfp+": return "handle-sfpplus";
+    case "combo": return "handle-combo";
+    case "rj11": case "coax": return "handle-diamond";
+    default: return "";
+  }
+}
+
 function PortHandles({ node, connected }: { node: CaeliaNode; connected: Record<string, boolean> }) {
   return (
     <>
       {node.ports.map((p, i) => {
         const top = `${26 + (i * 56) / Math.max(1, node.ports.length)}%`;
+        const cls = `handle-dot ${portHandleClass(p.kind)} ${connected[p.port_id] ? "connected" : ""}`;
         return (
           <span key={p.port_id}>
-            <Handle
-              id={p.port_id}
-              type="target"
-              position={Position.Left}
-              className={`handle-dot ${connected[p.port_id] ? "connected" : ""}`}
-              style={{ top }}
-            />
-            <Handle
-              id={p.port_id}
-              type="source"
-              position={Position.Right}
-              className={`handle-dot ${connected[p.port_id] ? "connected" : ""}`}
-              style={{ top }}
-            />
+            <Handle id={p.port_id} type="target" position={Position.Left} className={cls} style={{ top }} />
+            <Handle id={p.port_id} type="source" position={Position.Right} className={cls} style={{ top }} />
           </span>
         );
       })}
@@ -191,7 +191,7 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(rack.name);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
 
   const refresh = async () => setWorkspace(await api.workspace());
   const act = async (fn: () => Promise<unknown>, okMsg?: string) => {
@@ -204,7 +204,6 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
     }
     setOpen(false);
     setRenaming(false);
-    setConfirmDelete(false);
   };
   const itemCls = "flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] hover:bg-neutral-100 dark:hover:bg-neutral-800";
 
@@ -242,6 +241,7 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
         <span className="text-[12px] font-semibold">{rack.name}</span>
         <span className="text-[10px] opacity-60">{rack.node_ids.length} nodes</span>
       </div>
+      <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
       {open ? (
         <motion.div
           initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.12 }}
@@ -275,26 +275,33 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
               <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.ungroupRack(rack.id), "Group released, nodes kept")}>Ungroup</button>
               <button
                 type="button" role="menuitem"
-                className={`${itemCls} ${confirmDelete ? "bg-red-50 font-semibold text-red-700 dark:bg-red-950/50 dark:text-red-200" : "text-red-600"}`}
+                className={`${itemCls} text-red-600`}
                 onClick={() => {
-                  if (!confirmDelete) { setConfirmDelete(true); return; }
-                  void act(async () => {
-                    const wsNow = await api.workspace();
-                    const live = rack.node_ids.filter((uid: string) => {
-                      const n = wsNow.nodes.find((x: any) => x.uid === uid);
-                      return n && (n.observed_state === "running" || n.observed_state === "paused" || n.observed_state === "starting");
-                    });
-                    if (live.length > 0) {
-                      throw new Error("Shut down all nodes in this rack before deleting the group");
-                    }
-                    for (const uid of rack.node_ids) {
-                      await api.deleteNode(uid);
-                    }
-                    await api.ungroupRack(rack.id).catch(() => undefined);
-                  }, "Group and its nodes deleted");
+                  setOpen(false);
+                  setConfirmReq({
+                    title: "Delete this group?",
+                    message: `Rack ${rack.name} and all its ${rack.node_ids.length} node(s) will be permanently deleted. Shut the nodes down first if they are running.`,
+                    confirmLabel: "Delete group",
+                    run: async () => {
+                      await act(async () => {
+                        const wsNow = await api.workspace();
+                        const live = rack.node_ids.filter((uid: string) => {
+                          const n = wsNow.nodes.find((x: any) => x.uid === uid);
+                          return n && (n.observed_state === "running" || n.observed_state === "paused" || n.observed_state === "starting");
+                        });
+                        if (live.length > 0) {
+                          throw new Error("Shut down all nodes in this rack before deleting the group");
+                        }
+                        for (const uid of rack.node_ids) {
+                          await api.deleteNode(uid);
+                        }
+                        await api.ungroupRack(rack.id).catch(() => undefined);
+                      }, "Group and its nodes deleted");
+                    },
+                  });
                 }}
               >
-                {confirmDelete ? "Click again to delete rack and nodes" : "Delete group"}
+                Delete group
               </button>
             </>
           )}
@@ -331,10 +338,17 @@ interface EdgeData { link: Link; srcLabel: string; dstLabel: string; [key: strin
 export function LinkEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data, selected }: EdgeProps) {
   const link = (data as EdgeData).link;
   const [path, labelX, labelY] = getBezierPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition });
-  const color =
+  const stateColor =
     link.state === "up" ? "#111111" :
     link.state === "degraded" ? "#d97706" :
     link.state === "flapping" || link.state === "los" ? "#c0392b" : "#b5b5b5";
+  const color = link.color || stateColor;
+  // End labels sit near each endpoint (about 14% and 86% along the cable).
+  const lx1 = sourceX + (targetX - sourceX) * 0.14;
+  const ly1 = sourceY + (targetY - sourceY) * 0.14;
+  const lx2 = sourceX + (targetX - sourceX) * 0.86;
+  const ly2 = sourceY + (targetY - sourceY) * 0.86;
+  const labelCls = "pointer-events-none absolute rounded-full border border-neutral-200/70 bg-white/90 px-1.5 py-px text-[10px] font-medium text-neutral-600 shadow-sm dark:border-neutral-700 dark:bg-neutral-900/90 dark:text-neutral-300";
   return (
     <>
       <BaseEdge
@@ -342,20 +356,26 @@ export function LinkEdge({ id, sourceX, sourceY, targetX, targetY, sourcePositio
         path={path}
         style={{
           stroke: color,
-          strokeWidth: selected ? 2.5 : 1.5,
+          strokeWidth: selected ? 2.5 : 1.8,
           strokeDasharray: link.state === "down" ? "5 5" : link.state === "flapping" ? "4 3" : undefined,
         }}
       />
-      {selected ? (
-        <EdgeLabelRenderer>
+      <EdgeLabelRenderer>
+        <div className={labelCls} style={{ transform: `translate(-50%, -50%) translate(${lx1}px, ${ly1}px)` }}>
+          {(data as EdgeData).srcLabel}
+        </div>
+        <div className={labelCls} style={{ transform: `translate(-50%, -50%) translate(${lx2}px, ${ly2}px)` }}>
+          {(data as EdgeData).dstLabel}
+        </div>
+        {selected ? (
           <div
             className="pointer-events-none absolute rounded-md bg-white px-2 py-0.5 text-[11px] text-neutral-800 shadow-sm dark:bg-neutral-800 dark:text-neutral-100"
             style={{ transform: `translate(-50%, -130%) translate(${labelX}px, ${labelY}px)` }}
           >
             {(data as EdgeData).srcLabel} ↔ {(data as EdgeData).dstLabel} · {link.media.profile} · {link.state}
           </div>
-        </EdgeLabelRenderer>
-      ) : null}
+        ) : null}
+      </EdgeLabelRenderer>
     </>
   );
 }

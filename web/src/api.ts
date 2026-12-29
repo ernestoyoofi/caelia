@@ -59,6 +59,10 @@ export const api = {
     req("/api/workspace/nodes/power", { method: "POST", body: JSON.stringify({ uids, action }) }),
   resetDisk: (uid: string) => req(`/api/nodes/${uid}/reset-disk`, { method: "POST", body: "{}" }),
   disks: (uid: string) => req<any[]>(`/api/nodes/${uid}/disks`),
+  addDisk: (uid: string, sizeGb: number) =>
+    req<any>(`/api/nodes/${uid}/disks`, { method: "POST", body: JSON.stringify({ size_gb: sizeGb }) }),
+  deleteDisk: (uid: string, name: string) =>
+    req(`/api/nodes/${uid}/disks/${encodeURIComponent(name)}`, { method: "DELETE" }),
   addPort: (uid: string, slot: string) =>
     req(`/api/nodes/${uid}/ports`, { method: "POST", body: JSON.stringify({ slot }) }),
   createLink: (body: unknown) => req<any>("/api/links", { method: "POST", body: JSON.stringify(body) }),

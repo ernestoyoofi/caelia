@@ -52,6 +52,35 @@ func Generate(node *store.Node, cfg Config, outDir string) (isoPath string, err 
 	if err := os.WriteFile(filepath.Join(outDir, "caelia-wizard.conf"), []byte(b.String()), 0o600); err != nil {
 		return "", err
 	}
+	// Cloud-init payload (for images with cloud-init, and as a documented
+	// declarative format other guests can consume directly).
+	var ud strings.Builder
+	ud.WriteString("#cloud-config\n")
+	ud.WriteString("hostname: " + node.Name + "\n")
+	if cfg.Username != "" {
+		ud.WriteString("users:\n  - name: " + cfg.Username + "\n    plain_text_passwd: '" + strings.ReplaceAll(cfg.Password, "'", "") + "'\n    lock_passwd: false\n    sudo: ALL=(ALL) NOPASSWD:ALL\n    shell: /bin/sh\n")
+	}
+	ud.WriteString("packages:\n  - htop\n  - bind-tools\n  - iproute2\n  - iputils\n  - traceroute\n")
+	if cfg.DNSServer != "" {
+		ud.WriteString("manage_resolv_conf: true\nresolv_conf:\n  nameservers:\n    - " + cfg.DNSServer + "\n")
+	}
+	var ifaceLines []string
+	for _, p := range cfg.Ports {
+		if p.Mode == "static" && p.Address != "" {
+			ifaceLines = append(ifaceLines, "    - ip addr add "+p.Address+" dev "+p.GuestIface, "    - ip link set "+p.GuestIface+" up")
+		}
+	}
+	if len(ifaceLines) > 0 {
+		ud.WriteString("runcmd:\n")
+		for _, l := range ifaceLines { ud.WriteString(l + "\n") }
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "user-data"), []byte(ud.String()), 0o600); err != nil {
+		return "", err
+	}
+	md := "instance-id: " + node.UID + "\nlocal-hostname: " + node.Name + "\n"
+	if err := os.WriteFile(filepath.Join(outDir, "meta-data"), []byte(md), 0o600); err != nil {
+		return "", err
+	}
 	iso := filepath.Join(outDir, "configdrive.iso")
 	for _, tool := range []string{"xorrisofs", "genisoimage", "mkisofs"} {
 		path, err := exec.LookPath(tool)

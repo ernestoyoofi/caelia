@@ -16,10 +16,11 @@ import CirclePlus from "@gravity-ui/icons/CirclePlus";
 import Gear from "@gravity-ui/icons/Gear";
 import ArrowRightFromLine from "@gravity-ui/icons/ArrowRightFromLine";
 import { api, bindEventsSocket, eventsWsUrl, getToken, sendDragPositions, setToken, ApiError } from "./api";
+import { linkSpeedCap, mediaInfo, portsCompatible } from "./cabling";
 import { useStore } from "./store";
 import { VMNode, PassiveNode, RackNode, ShapeNode, LinkEdge } from "./components/NodeCard";
 import { Inspector } from "./components/Inspector";
-import { CreateNodeModal, ConfigSheet, TerminalModal } from "./components/Modals";
+import { ConfirmModal, CreateNodeModal, ConfigSheet, TerminalModal, type ConfirmRequest } from "./components/Modals";
 import type { Workspace } from "./types";
 
 const nodeTypes = { vm: VMNode, passive: PassiveNode, rack: RackNode, shape: ShapeNode };
@@ -475,28 +476,94 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   }, [setNodes, setEdges]);
   useEffect(() => { applyDerived(); }, [derived, applyDerived]);
 
-  const onConnect = useCallback(
-    async (c: Connection) => {
-      if (!c.source || !c.target || !c.sourceHandle || !c.targetHandle) return;
-      if (c.source === c.target) { toast("A node cannot connect to itself", "error"); return; }
+  const createCable = useCallback(
+    async (source: { node_id: string; port_id: string }, target: { node_id: string; port_id: string }) => {
+      const ws = useStore.getState().workspace;
+      const srcNode = ws?.nodes.find((n) => n.uid === source.node_id);
+      const dstNode = ws?.nodes.find((n) => n.uid === target.node_id);
+      const srcPort = srcNode?.ports.find((x) => x.port_id === source.port_id);
+      const dstPort = dstNode?.ports.find((x) => x.port_id === target.port_id);
+      if (!srcNode || !dstNode || !srcPort || !dstPort) { toast("Port not found", "error"); return false; }
+      if (!portsCompatible(srcPort.kind, dstPort.kind)) {
+        toast(`Incompatible ports: ${srcPort.kind} cannot cable to ${dstPort.kind}`, "error");
+        return false;
+      }
+      const cap = linkSpeedCap(srcPort, dstPort);
+      const fiber = srcPort.kind.startsWith("sfp") || dstPort.kind.startsWith("sfp") || srcNode.type === "passive" || dstNode.type === "passive";
+      const preferred = fiber && cap >= 1000 ? "sfp-1g" : cap > 0 && cap <= 100 ? "cat5-100m" : "cat6-1g";
+      const info = mediaInfo(preferred);
+      const rate = info ? Math.min(info.rate, cap > 0 ? cap : info.rate) : 1000;
       try {
         await api.createLink({
-          source: { node_id: c.source, port_id: c.sourceHandle },
-          target: { node_id: c.target, port_id: c.targetHandle },
-          media: { profile: "cat6-1g", rate_mbps: 1000, tx_dbm: 0, rx_dbm: 0, loss_db: 0, rx_sensitivity_dbm: -24, flapping: false },
+          source, target,
+          media: { profile: preferred, rate_mbps: rate, tx_dbm: 0, rx_dbm: 0, loss_db: 0, rx_sensitivity_dbm: -24, flapping: false },
         });
         toast("Cable connected", "success");
         await onChanged();
+        return true;
       } catch (e: any) {
         toast(e.message, "error");
+        return false;
       }
     },
     [onChanged, toast],
   );
 
+  const onConnect = useCallback(
+    async (c: Connection) => {
+      if (!c.source || !c.target || !c.sourceHandle || !c.targetHandle) return;
+      if (c.source === c.target) { toast("A node cannot connect to itself", "error"); return; }
+      await createCable(
+        { node_id: c.source, port_id: c.sourceHandle },
+        { node_id: c.target, port_id: c.targetHandle },
+      );
+    },
+    [createCable, toast],
+  );
+
+  // Block impossible drags before drop: free ports only, fixed physical
+  // families only (an SFP port never mates with plain ethernet, etc.).
+  const isValidConnection = useCallback((c: Connection | Edge) => {
+    if (!c.source || !c.target || !c.sourceHandle || !c.targetHandle) return false;
+    if (c.source === c.target) return false;
+    const ws = useStore.getState().workspace;
+    if (!ws) return false;
+    const srcNode = ws.nodes.find((n) => n.uid === c.source);
+    const dstNode = ws.nodes.find((n) => n.uid === c.target);
+    const srcPort = srcNode?.ports.find((x) => x.port_id === c.sourceHandle);
+    const dstPort = dstNode?.ports.find((x) => x.port_id === c.targetHandle);
+    if (!srcNode || !dstNode || !srcPort || !dstPort) return false;
+    if (!portsCompatible(srcPort.kind, dstPort.kind)) return false;
+    const used = (uid: string, pid: string) =>
+      ws.links.some((l) => (l.source.node_id === uid && l.source.port_id === pid) || (l.target.node_id === uid && l.target.port_id === pid));
+    return !used(c.source, String(c.sourceHandle)) && !used(c.target, String(c.targetHandle));
+  }, []);
+
   const handleNodeClick = useCallback((_: any, n: Node) => {
-    if (n.type === "vm" || n.type === "passive") selectNode(n.id);
-  }, [selectNode]);
+    if (n.type !== "vm" && n.type !== "passive") return;
+    const st = useStore.getState();
+    const pending = st.pendingCable;
+    if (pending && pending.fromUid !== n.id) {
+      const ws = st.workspace;
+      const srcNode = ws?.nodes.find((x) => x.uid === pending.fromUid);
+      const dstNode = ws?.nodes.find((x) => x.uid === n.id);
+      const srcPort = srcNode?.ports.find((x) => x.port_id === pending.fromPort);
+      const free = dstNode?.ports.find((dp) =>
+        srcPort && portsCompatible(srcPort.kind, dp.kind) &&
+        !ws?.links.some((l) => (l.source.node_id === n.id && l.source.port_id === dp.port_id) || (l.target.node_id === n.id && l.target.port_id === dp.port_id)));
+      if (free) {
+        void createCable(
+          { node_id: pending.fromUid, port_id: pending.fromPort },
+          { node_id: n.id, port_id: free.port_id },
+        ).then((ok) => { if (ok) st.setPendingCable(null); });
+        selectNode(n.id);
+        return;
+      }
+      toast("No free compatible port on that node for this cable", "error");
+      return;
+    }
+    selectNode(n.id);
+  }, [selectNode, createCable, toast]);
   const handleEdgeClick = useCallback((_: any, e: Edge) => selectLink(e.id), [selectLink]);
   const handlePaneClick = useCallback(() => {
     selectNode(null); selectLink(null); setSelectedUids([]); setCtxMenu(null);
@@ -518,6 +585,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     try { await fn(); await onChanged(); } catch (e: any) { toast(e.message, "error"); }
   };
 
+  const [logoutConfirm, setLogoutConfirm] = useState<ConfirmRequest | null>(null);
   const logout = async () => {
     try { await api.logout(); } catch { /* noop */ }
     setToken("");
@@ -544,6 +612,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        isValidConnection={isValidConnection}
         nodesDraggable
         nodesConnectable
         elementsSelectable
@@ -672,7 +741,12 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         >
           {themeMode === "dark" ? <MoonIcon /> : themeMode === "light" ? <SunIcon /> : <SystemIcon />}
         </button>
-        <Button size="sm" variant="danger" className="rounded-full bg-red-600 text-white shadow-lg" onPress={() => void logout()}>
+        <Button size="sm" variant="danger" className="rounded-full bg-red-600 text-white shadow-lg" onPress={() => setLogoutConfirm({
+          title: "Sign out?",
+          message: "This device will be signed out and its realtime connection closed. Other signed-in devices stay connected.",
+          confirmLabel: "Sign out",
+          run: async () => { await logout(); },
+        })}>
           <ArrowRightFromLine className="size-4" /> Logout
         </Button>
       </div>
@@ -754,6 +828,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
           </motion.div>
         </>
       ) : null}
+      <ConfirmModal request={logoutConfirm} onClose={() => setLogoutConfirm(null)} />
     </main>
   );
 }

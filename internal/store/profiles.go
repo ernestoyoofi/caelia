@@ -25,19 +25,116 @@ type PortDef struct {
 	Kind       string `json:"kind"`
 	GuestIface string `json:"guest_iface"`
 	Slot       string `json:"slot"`
+	SpeedMbps  int    `json:"speed_mbps,omitempty"`
 }
 
 func eth(i int) PortDef {
-	return PortDef{Label: fmt.Sprintf("ether%d", i), Kind: "ethernet", GuestIface: fmt.Sprintf("ether%d", i), Slot: "onboard"}
+	return PortDef{Label: fmt.Sprintf("ether%d", i), Kind: "ethernet", GuestIface: fmt.Sprintf("ether%d", i), Slot: "onboard", SpeedMbps: 1000}
+}
+
+func eth100(i int) PortDef {
+	d := eth(i)
+	d.SpeedMbps = 100
+	return d
+}
+
+// PortSpeedMbps resolves the hardware speed limit of a port (0 = unknown).
+func PortSpeedMbps(p Port) int {
+	if p.SpeedMbps > 0 {
+		return p.SpeedMbps
+	}
+	switch p.Kind {
+	case "sfp+":
+		return 10000
+	case "sfp":
+		return 1000
+	case "rj11":
+		return 100
+	case "coax":
+		return 1000
+	case "ethernet", "rj45", "combo":
+		return 1000
+	}
+	return 0
+}
+
+// portFamilies maps a physical port kind to the cable families it accepts.
+// Combo ports accept copper or SFP (never SFP+ here); everything else is
+// strictly its own family, so an SFP port only ever mates with an SFP port.
+func portFamilies(kind string) []string {
+	switch kind {
+	case "ethernet", "rj45":
+		return []string{"copper"}
+	case "sfp":
+		return []string{"sfp"}
+	case "sfp+":
+		return []string{"sfp+"}
+	case "combo":
+		return []string{"copper", "sfp"}
+	case "rj11":
+		return []string{"dsl"}
+	case "coax":
+		return []string{"coax"}
+	default:
+		return []string{"copper"}
+	}
+}
+
+// PortsCompatible reports whether two physical ports may be cabled together.
+func PortsCompatible(a, b Port) bool {
+	for _, fa := range portFamilies(a.Kind) {
+		for _, fb := range portFamilies(b.Kind) {
+			if fa == fb {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// LinkSpeedCap is the slowest endpoint speed on a link (0 = uncapped).
+func LinkSpeedCap(a, b Port) int {
+	sa, sb := PortSpeedMbps(a), PortSpeedMbps(b)
+	if sa == 0 {
+		return sb
+	}
+	if sb == 0 {
+		return sa
+	}
+	if sa < sb {
+		return sa
+	}
+	return sb
+}
+
+// MediaProfileInfo describes a cable/media profile: its physical kind and
+// its rated speed. The rated speed must not exceed the link speed cap.
+type MediaProfileInfo struct {
+	Kind      string `json:"kind"` // copper|fiber
+	RateMbps  int    `json:"rate_mbps"`
+	Label     string `json:"label"`
+}
+
+var MediaProfiles = map[string]MediaProfileInfo{
+	"cat5-100m":    {Kind: "copper", RateMbps: 100, Label: "Cat5 · 100M"},
+	"cat5e-1g":     {Kind: "copper", RateMbps: 1000, Label: "Cat5e · 1G"},
+	"cat6-1g":      {Kind: "copper", RateMbps: 1000, Label: "Cat6 · 1G"},
+	"cat6a-10g":    {Kind: "copper", RateMbps: 10000, Label: "Cat6A · 10G"},
+	"cat7-10g":     {Kind: "copper", RateMbps: 10000, Label: "Cat7 · 10G"},
+	"sfp-1g":       {Kind: "fiber", RateMbps: 1000, Label: "SFP-1G (fiber)"},
+	"sfp+-10g-lr":  {Kind: "fiber", RateMbps: 10000, Label: "SFP+-10G LR (fiber)"},
+	"double-sfp":   {Kind: "fiber", RateMbps: 10000, Label: "Double SFP (fiber)"},
+	"dsl-asym":     {Kind: "copper", RateMbps: 100, Label: "DSL asymmetric"},
+	"cable-asym":   {Kind: "copper", RateMbps: 1000, Label: "Cable asymmetric"},
 }
 
 var Profiles = []Profile{
 	{ID: "mikrotik-rb951ui-5ac2nd", Label: "RB951Ui-2HnD (5 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "chr.qcow2", CPU: 1, RAMMB: 256, Locked: true,
-		Ports: []PortDef{eth(1), eth(2), eth(3), eth(4), eth(5)}},
+		Ports: []PortDef{eth100(1), eth100(2), eth100(3), eth100(4), eth100(5)}},
 	{ID: "mikrotik-ccr1009-style", Label: "CCR1009-style (4 port, 1 combo + SFP+)", Type: "router", Firmware: "bios", Machine: "q35", NICModel: "virtio-net-pci", Image: "chr.qcow2", CPU: 2, RAMMB: 1024, Locked: true,
 		Ports: []PortDef{
-			{Label: "combo1", Kind: "combo", GuestIface: "ether1", Slot: "onboard"},
-			{Label: "sfp1", Kind: "sfp+", GuestIface: "ether2", Slot: "onboard"},
+			{Label: "combo1", Kind: "combo", GuestIface: "ether1", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "sfp1", Kind: "sfp+", GuestIface: "ether2", Slot: "onboard", SpeedMbps: 10000},
 			eth(3), eth(4),
 		}},
 	{ID: "router-chr-generic", Label: "CHR Generic (4 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "chr.qcow2", CPU: 1, RAMMB: 512, Locked: true,
@@ -72,13 +169,13 @@ var Profiles = []Profile{
 		}},
 	{ID: "passive-htb-converter", Label: "HTB Media Converter", Type: "passive", Subtype: "htb", Firmware: "bios", Machine: "pc", CPU: 0, RAMMB: 0, Locked: true,
 		Ports: []PortDef{
-			{Label: "copper1", Kind: "rj45", GuestIface: "copper1", Slot: "onboard"},
-			{Label: "fiber1", Kind: "sfp", GuestIface: "fiber1", Slot: "onboard"},
+			{Label: "copper1", Kind: "rj45", GuestIface: "copper1", Slot: "onboard", SpeedMbps: 100},
+			{Label: "fiber1", Kind: "sfp", GuestIface: "fiber1", Slot: "onboard", SpeedMbps: 100},
 		}},
 	{ID: "passive-dsl-modem", Label: "DSL Modem", Type: "passive", Subtype: "dsl-modem", Firmware: "bios", Machine: "pc", CPU: 0, RAMMB: 0, Locked: true,
 		Ports: []PortDef{
-			{Label: "dsl1", Kind: "rj11", GuestIface: "dsl1", Slot: "onboard"},
-			{Label: "lan1", Kind: "rj45", GuestIface: "lan1", Slot: "onboard"},
+			{Label: "dsl1", Kind: "rj11", GuestIface: "dsl1", Slot: "onboard", SpeedMbps: 100},
+			{Label: "lan1", Kind: "rj45", GuestIface: "lan1", Slot: "onboard", SpeedMbps: 1000},
 		}},
 	{ID: "passive-cable-modem", Label: "Cable Modem", Type: "passive", Subtype: "cable-modem", Firmware: "bios", Machine: "pc", CPU: 0, RAMMB: 0, Locked: true,
 		Ports: []PortDef{

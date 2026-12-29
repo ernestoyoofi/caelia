@@ -65,6 +65,12 @@ button:disabled { cursor: not-allowed; }
 .handle-dot.connected { background: #111111 !important; }
 .dark .handle-dot.connected { background: #f4f4f5 !important; }
 .handle-dot:hover { transform: scale(1.25); }
+.handle-sfp { border-radius: 2px !important; background: #f59e0b !important; }
+.handle-sfpplus { border-radius: 2px !important; background: #ea580c !important; width: 13px !important; height: 13px !important; }
+.handle-combo { background: linear-gradient(90deg, #ffffff 50%, #f59e0b 50%) !important; }
+.dark .handle-combo { background: linear-gradient(90deg, #1b1b1f 50%, #f59e0b 50%) !important; }
+.handle-diamond { border-radius: 2px !important; background: #9ca3af !important; transform: rotate(45deg); }
+.handle-diamond:hover { transform: rotate(45deg) scale(1.25); }
 
 .rack-node {
   border-radius: 16px;

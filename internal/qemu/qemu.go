@@ -99,6 +99,23 @@ func (r *Runner) EnsureOverlay(n *store.Node) error {
 		}
 		return fmt.Errorf("this node has no base image set (image is empty)")
 	}
+	if strings.HasSuffix(strings.ToLower(n.Image), ".iso") {
+		// ISO install flow: blank boot disk + the ISO attached as CD-ROM.
+		iso := filepath.Join(r.BaseDir, n.Image)
+		if abs, err := filepath.Abs(iso); err == nil { iso = abs }
+		if _, err := os.Stat(iso); err != nil {
+			return fmt.Errorf("install ISO %q not found: expected file %s (upload it in Config > Base images)", n.Image, iso)
+		}
+		if _, err := os.Stat(ov); err == nil {
+			return nil
+		}
+		_ = os.MkdirAll(filepath.Dir(ov), 0o755)
+		out, err := exec.Command("qemu-img", "create", "-f", "qcow2", ov, "8G").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("qemu-img create (blank disk for ISO install): %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
 	// Always absolute: a relative backing path breaks as soon as the server
 	// is launched from another directory ("Could not open backing file").
 	base := filepath.Join(r.BaseDir, n.Image)
@@ -178,7 +195,20 @@ func ProbeNetMode() string {
 // custom options may not redefine it (enforced by ValidateCustomOpts).
 // netdevOverride, when set for a port, replaces the default tap netdev
 // (used by the socket/multicast fallback networking mode).
+type StartOptions struct {
+	ConfigDrive    string
+	NetdevOverride map[string]string
+	ExtraDisks     []string // additional mounted qcow2 paths (excluding boot disk)
+	ISOPath        string   // install ISO attached as CD-ROM (empty = none)
+}
+
 func (r *Runner) BuildArgs(n *store.Node, configDrive string, netdevOverride map[string]string) ([]string, error) {
+	return r.BuildArgsOpts(n, StartOptions{ConfigDrive: configDrive, NetdevOverride: netdevOverride})
+}
+
+func (r *Runner) BuildArgsOpts(n *store.Node, opts StartOptions) ([]string, error) {
+	netdevOverride := opts.NetdevOverride
+	configDrive := opts.ConfigDrive
 	args := []string{
 		"-name", "caelia-" + n.UID,
 		"-machine", n.Machine + ",accel=kvm:tcg",
@@ -205,6 +235,22 @@ func (r *Runner) BuildArgs(n *store.Node, configDrive string, netdevOverride map
 	if configDrive != "" {
 		args = append(args, "-drive", "file="+configDrive+",if=ide,format=raw,readonly=on")
 	}
+	for _, extra := range opts.ExtraDisks {
+		args = append(args, "-drive", "file="+extra+",if=virtio,format=qcow2")
+	}
+	if opts.ISOPath != "" {
+		args = append(args, "-drive", "file="+opts.ISOPath+",media=cdrom,readonly=on,if=ide,index=2")
+	}
+	bootOrder := "c"
+	switch n.BootPriority {
+	case "cd":
+		bootOrder = "d"
+	case "network":
+		bootOrder = "n"
+	case "menu":
+		bootOrder = "m"
+	}
+	args = append(args, "-boot", "order="+bootOrder)
 	for i, p := range n.Ports {
 		id := fmt.Sprintf("net%d", i)
 		if override, ok := netdevOverride[p.PortID]; ok && override != "" {
@@ -301,7 +347,7 @@ func (r *Runner) getNetdevOverride() map[string]string {
 	return r.netdevOverride
 }
 
-func (r *Runner) Start(ctx context.Context, n *store.Node, configDrive string) error {
+func (r *Runner) Start(ctx context.Context, n *store.Node, opts StartOptions) error {
 	if err := r.EnsureOverlay(n); err != nil {
 		return err
 	}
@@ -309,7 +355,7 @@ func (r *Runner) Start(ctx context.Context, n *store.Node, configDrive string) e
 	if bin == "" {
 		bin = "qemu-system-x86_64"
 	}
-	args, err := r.BuildArgs(n, configDrive, r.getNetdevOverride())
+	args, err := r.BuildArgsOpts(n, opts)
 	if err != nil {
 		return err
 	}
@@ -633,6 +679,21 @@ func (r *Runner) QMPSend(uid, cmd string) error {
 		return err
 	}
 	_, err = s.call(cmd, nil)
+	return err
+}
+
+// SetNICLink sets the guest-visible carrier state of one NIC (QMP set_link).
+// The name is tried as netdev id first, then as device id.
+func (r *Runner) SetNICLink(uid, netdevID string, up bool) error {
+	s, err := r.sessionFor(uid)
+	if err != nil {
+		return err
+	}
+	if _, err := s.call("set_link", map[string]any{"name": netdevID, "up": up}); err == nil {
+		return nil
+	}
+	devID := "nic" + strings.TrimPrefix(netdevID, "net")
+	_, err = s.call("set_link", map[string]any{"name": devID, "up": up})
 	return err
 }
 

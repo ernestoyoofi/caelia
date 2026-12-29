@@ -95,8 +95,14 @@ export const useStore = create<State>((set) => ({
   setError: (error) => set({ error, loading: false }),
   setUser: (user) => set({ user }),
   selectNode: (uid) =>
-    set((s) => ({ selectedUid: uid, selectedLinkId: uid ? s.selectedLinkId : null, inspectorOpen: !!uid })),
-  selectLink: (id) => set({ selectedLinkId: id, inspectorOpen: !!id }),
+    set((s) => ({
+      selectedUid: uid,
+      selectedLinkId: uid ? s.selectedLinkId : null,
+      inspectorOpen: !!uid,
+      // Opening any panel closes the others: focus moves to the new one.
+      configOpen: uid ? false : s.configOpen,
+    })),
+  selectLink: (id) => set((s) => ({ selectedLinkId: id, inspectorOpen: !!id, configOpen: id ? false : s.configOpen })),
   setTelemetry: (uid, t) => set((s) => ({ telemetry: { ...s.telemetry, [uid]: t } })),
   pushHistory: (uid, p) =>
     set((s) => {
@@ -113,7 +119,12 @@ export const useStore = create<State>((set) => ({
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setPendingCable: (pendingCable) => set({ pendingCable }),
   setCreateOpen: (createOpen) => set({ createOpen }),
-  setConfigOpen: (configOpen) => set({ configOpen }),
+  setConfigOpen: (configOpen) =>
+    set((s) =>
+      configOpen
+        ? { configOpen: true, inspectorOpen: false, selectedUid: null, selectedLinkId: null, selectedUids: [] }
+        : { configOpen: false },
+    ),
   // setConsoleUid(uid) opens that session; setConsoleUid(null) only hides
   // the terminal. The session (xterm buffer + websocket) stays alive so
   // reopening returns to the previous scrollback instead of a fresh boot.
@@ -127,7 +138,12 @@ export const useStore = create<State>((set) => ({
       return { dragPos: next };
     }),
   setTourStep: (tourStep) => set({ tourStep }),
-  setSelectedUids: (selectedUids) => set({ selectedUids }),
+  setSelectedUids: (selectedUids) =>
+    set((s) =>
+      selectedUids.length > 1
+        ? { selectedUids, configOpen: false, inspectorOpen: false, selectedUid: null, selectedLinkId: null }
+        : { selectedUids, configOpen: s.configOpen },
+    ),
   setTheme: (theme) => {
     try { localStorage.setItem("caelia_theme_mode", theme); } catch { /* ignore */ }
     set({ theme });

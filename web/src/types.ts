@@ -9,6 +9,7 @@ export interface Port {
   mac: string;
   host_if: string;
   slot: string;
+  speed_mbps?: number;
   active_socket?: string;
 }
 
@@ -21,6 +22,7 @@ export interface CaeliaNode {
   profile_version?: string;
   image?: string;
   boot_priority?: string;
+  unmounted_disks?: string[];
   firmware: string;
   machine: string;
   nic_model: string;
@@ -61,6 +63,7 @@ export interface Link {
   source: End;
   target: End;
   media: Media;
+  color?: string;
   state: string;
 }
 
@@ -104,7 +107,7 @@ export interface Workspace {
   racks: Rack[];
   shapes: Shape[];
   profiles?: Profile[];
-  host?: { cpu_count: number; kvm: boolean; networking: boolean; networking_mode?: string };
+  host?: { cpu_count: number; ram_mb?: number; kvm: boolean; networking: boolean; networking_mode?: string };
 }
 
 export interface Telemetry {

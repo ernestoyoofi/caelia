@@ -56,12 +56,14 @@ type Server struct {
 	exportActive bool
 	ttyMu        sync.Mutex
 	ttySessions  map[string]*ttySession
+	carrierMu    sync.Mutex
+	carrierState map[string]bool
 	OnEvent      func(ev store.Event)
 }
 
 func NewServer(st *store.Store, a *auth.Service, h *hub.Hub, r *qemu.Runner, ar *archive.Manager, dataDir, webDir string) *Server {
 	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, BaseDir: r.BaseDir, WebDir: webDir,
-		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}, ttySessions: map[string]*ttySession{}}
+		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}, ttySessions: map[string]*ttySession{}, carrierState: map[string]bool{}}
 	r.OnEvent = func(kind, uid, msg string) { s.Emit(kind, uid, msg) }
 	return s
 }
@@ -142,6 +144,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{uid}/power", s.withAuthAny(s.handlePower))
 	mux.HandleFunc("POST /api/nodes/{uid}/reset-disk", s.withAuthAny(s.handleResetDisk))
 	mux.HandleFunc("GET /api/nodes/{uid}/disks", s.withAuthAny(s.handleListDisks))
+	mux.HandleFunc("POST /api/nodes/{uid}/disks", s.withAuthAny(s.handleCreateDisk))
+	mux.HandleFunc("DELETE /api/nodes/{uid}/disks/{name}", s.withAuthAny(s.handleDeleteDisk))
 	mux.HandleFunc("POST /api/nodes/{uid}/ports", s.withAuthAny(s.handleAddPort))
 	mux.HandleFunc("POST /api/workspace/nodes/power", s.withAuthAny(s.handleBatchPower))
 	mux.HandleFunc("POST /api/links", s.withAuthAny(s.handleCreateLink))
@@ -425,6 +429,43 @@ func (s *Server) nextNodeName(profileLabel string) string {
 	return fmt.Sprintf("%s%d", prefix, max+1)
 }
 
+// hostCapacity returns the host CPU count and total RAM in MB. Node CPU/RAM
+// requests may not exceed the machine they are being placed on.
+func hostCapacity() (cpus int, ramMB int) {
+	cpus = runtime.NumCPU()
+	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "MemTotal:") {
+				f := strings.Fields(line)
+				if len(f) >= 2 {
+					if kb, err := strconv.Atoi(f[1]); err == nil {
+						ramMB = kb / 1024
+					}
+				}
+				break
+			}
+		}
+	}
+	return cpus, ramMB
+}
+
+func validateResources(cpu, ramMB int) error {
+	hc, hr := hostCapacity()
+	if cpu < 1 {
+		return fmt.Errorf("cpu must be at least 1")
+	}
+	if hc > 0 && cpu > hc {
+		return fmt.Errorf("cpu %d exceeds this host capacity (%d vCPU max)", cpu, hc)
+	}
+	if ramMB < 128 {
+		return fmt.Errorf("ram_mb must be at least 128")
+	}
+	if hr > 0 && ramMB > hr {
+		return fmt.Errorf("ram_mb %d exceeds this host capacity (%d MB max)", ramMB, hr)
+	}
+	return nil
+}
+
 type createNodeReq struct {
 	Profile        string          `json:"profile"`
 	Name           string          `json:"name,omitempty"`
@@ -535,6 +576,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		n.Ports = append(n.Ports, store.Port{
 			PortID: fmt.Sprintf("p%d", i), Label: d.Label, Kind: d.Kind, GuestIface: d.GuestIface,
 			PCIAddr: fmt.Sprintf("0x%x", store.PCIBase(slot)+ourIdx), MAC: mac, HostIf: hostIf, Slot: slot,
+			SpeedMbps: d.SpeedMbps,
 		})
 	}
 	if prof.Type == "passive" {
@@ -542,6 +584,10 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		if prof.Subtype == "htb" {
 			n.MediaProfile = "sfp-1g"
 		}
+	}
+	if err := validateResources(n.CPU, n.RAMMB); err != nil {
+		writeErr(w, 400, err.Error())
+		return
 	}
 	if err := s.Store.CreateNode(n); err != nil {
 		writeErr(w, 500, err.Error())
@@ -579,15 +625,25 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		Power          *string          `json:"power,omitempty"` // passive on|off
 		MediaProfile   *string          `json:"media_profile,omitempty"`
 		BootPriority   *string          `json:"boot_priority,omitempty"`
+		UnmountedDisks *[]string        `json:"unmounted_disks,omitempty"`
 		RackID         *string          `json:"rack_id,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, "invalid body")
 		return
 	}
-	if n.Locked && (req.CPU != nil || req.RAMMB != nil) {
-		writeErr(w, 409, "hardware profile is locked: CPU/RAM follow the profile template")
+	if n.Locked && n.Type != "compute" && (req.CPU != nil || req.RAMMB != nil) {
+		writeErr(w, 409, "hardware profile is locked: CPU/RAM follow the profile template (compute nodes may upgrade CPU/RAM)")
 		return
+	}
+	if req.CPU != nil || req.RAMMB != nil {
+		cpu, ram := n.CPU, n.RAMMB
+		if req.CPU != nil { cpu = *req.CPU }
+		if req.RAMMB != nil { ram = *req.RAMMB }
+		if err := validateResources(cpu, ram); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if req.CustomQemuOpts != nil {
 		if err := qemu.ValidateCustomOpts(*req.CustomQemuOpts, n.Type == "custom"); err != nil {
@@ -626,6 +682,9 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	if req.RackID != nil {
 		n.RackID = *req.RackID
 	}
+	if req.UnmountedDisks != nil {
+		n.UnmountedDisks = *req.UnmountedDisks
+	}
 	if req.Power != nil && store.IsPassive(n) {
 		n.Power = *req.Power
 		s.Emit("passive_power", uid, fmt.Sprintf("%s power %s", n.Name, n.Power))
@@ -634,7 +693,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil
+	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil && req.UnmountedDisks == nil
 	if onlyPosition {
 		s.Emit("node_moved", uid, n.Name+" moved")
 	} else {
@@ -799,7 +858,7 @@ func (s *Server) handleAddPort(w http.ResponseWriter, r *http.Request) {
 	np := store.Port{
 		PortID: fmt.Sprintf("p%d", idx), Label: label, Kind: "ethernet", GuestIface: guest,
 		PCIAddr: fmt.Sprintf("0x%x", store.PCIBase(req.Slot)+countSlot), MAC: s.freshMAC(),
-		HostIf: fmt.Sprintf("tap-%s-p%d", shortUID(uid), idx), Slot: req.Slot,
+		HostIf: fmt.Sprintf("tap-%s-p%d", shortUID(uid), idx), Slot: req.Slot, SpeedMbps: 1000,
 	}
 	n.Ports = append(n.Ports, np)
 	if err := s.Store.SaveNode(n); err != nil {
@@ -964,9 +1023,7 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 		return err
 	}
 	if s.Runner.NetMode == "socket" {
-		s.Runner.SetNetdevOverride(s.socketNetdevPlan(n))
 		s.Emit("net_fallback", n.UID, n.Name+": socket/multicast networking fallback active (no /dev/net/tun on host). Performance may be lower and tc impairment, passive media, WireGuard bridge, and NAT uplink are unavailable.")
-		defer s.Runner.SetNetdevOverride(nil)
 	}
 	if err := s.ensureNetworking(ctx, n); err != nil {
 		n.ObservedState = "error"
@@ -979,7 +1036,18 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	if _, err := os.Stat(iso); err == nil {
 		configDrive = iso
 	}
-	if err := s.Runner.Start(ctx, n, configDrive); err != nil {
+	opts := qemu.StartOptions{ConfigDrive: configDrive, ExtraDisks: s.mountedExtraDisks(n)}
+	if s.Runner.NetMode == "socket" {
+		opts.NetdevOverride = s.socketNetdevPlan(n)
+	}
+	if strings.HasSuffix(strings.ToLower(n.Image), ".iso") {
+		isoPath := filepath.Join(s.BaseDir, n.Image)
+		if abs, err := filepath.Abs(isoPath); err == nil {
+			isoPath = abs
+		}
+		opts.ISOPath = isoPath
+	}
+	if err := s.Runner.Start(ctx, n, opts); err != nil {
 		n.ObservedState = "error"
 		_ = s.Store.SaveNode(n)
 		s.Emit("node_error", n.UID, n.Name+": "+err.Error())
@@ -1104,6 +1172,8 @@ func (s *Server) ensureNetworking(ctx context.Context, n *store.Node) error {
 		}
 		l, linked := linkByPort[p.PortID]
 		if !linked {
+			// No cable: the guest NIC must report no carrier (no "R").
+			_ = network.SetLinkUp(ctx, p.HostIf, false)
 			continue
 		}
 		br, err := s.bridgeForLink(ctx, l, n.UID, p.PortID)
@@ -1367,9 +1437,94 @@ func (s *Server) sampleOnce(ctx context.Context) {
 			s.Emit("link_state", l.Source.NodeID, fmt.Sprintf("link %s → %s", l.ID, st))
 			b, _ := json.Marshal(map[string]any{"type": "link", "link": l})
 			s.Hub.Broadcast(b)
+		}
+		if st == "flapping" || st == "los" {
 			s.syncFlapper(l)
+		} else {
+			s.stopFlapper(l.ID)
+			s.applyLinkCarrier(l, st == "up" || st == "degraded")
 		}
 	}
+
+	// Uncabled ports must report no carrier in the guest.
+	for i := range nodes {
+		n := nodes[i]
+		if !store.IsVM(&n) || n.ObservedState != "running" {
+			continue
+		}
+		for _, p := range n.Ports {
+			if !portLinked(nodes, links, n.UID, p.PortID) {
+				s.applyCarrier(&n, p, false)
+			}
+		}
+	}
+}
+
+func portLinked(nodes []store.Node, links []store.Link, uid, pid string) bool {
+	for _, l := range links {
+		if (l.Source.NodeID == uid && l.Source.PortID == pid) || (l.Target.NodeID == uid && l.Target.PortID == pid) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyCarrier sets the guest-visible link state of one VM port: host tap
+// up/down in tap mode, QMP set_link in socket mode. Deduped per port.
+func (s *Server) applyCarrier(n *store.Node, p store.Port, up bool) {
+	s.applyCarrierForce(n, p, up, false)
+}
+
+func (s *Server) applyCarrierForce(n *store.Node, p store.Port, up bool, force bool) {
+	if !store.IsVM(n) {
+		return
+	}
+	key := n.UID + "/" + p.PortID
+	s.carrierMu.Lock()
+	if s.carrierState == nil {
+		s.carrierState = map[string]bool{}
+	}
+	if !force && s.carrierState[key] == up {
+		if _, seen := s.carrierState[key]; seen {
+			s.carrierMu.Unlock()
+			return
+		}
+	}
+	s.carrierState[key] = up
+	s.carrierMu.Unlock()
+	if s.Runner.NetMode == "socket" {
+		for i, pp := range n.Ports {
+			if pp.PortID == p.PortID {
+				_ = s.Runner.SetNICLink(n.UID, fmt.Sprintf("net%d", i), up)
+				break
+			}
+		}
+		return
+	}
+	if p.HostIf != "" {
+		_ = network.SetLinkUp(context.Background(), p.HostIf, up)
+	}
+}
+
+func (s *Server) applyLinkCarrier(l store.Link, up bool) {
+	for _, e := range []store.End{l.Source, l.Target} {
+		n, err := s.Store.GetNode(e.NodeID)
+		if err != nil {
+			continue
+		}
+		if p := findPort(n, e.PortID); p != nil {
+			s.applyCarrier(n, *p, up)
+		}
+	}
+}
+
+func (s *Server) stopFlapper(linkID string) {
+	s.mu.Lock()
+	if c, ok := s.flapCancel[linkID]; ok {
+		c()
+		delete(s.flapCancel, linkID)
+	}
+	s.mu.Unlock()
 }
 
 func nodeEffectivelyOn(n *store.Node) bool {
@@ -1381,20 +1536,34 @@ func nodeEffectivelyOn(n *store.Node) bool {
 
 func (s *Server) syncFlapper(l store.Link) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c, ok := s.flapCancel[l.ID]; ok {
-		c()
-		delete(s.flapCancel, l.ID)
-	}
-	if l.State != "flapping" && l.State != "los" {
-		return
+	if _, ok := s.flapCancel[l.ID]; ok {
+		s.mu.Unlock()
+		return // already flapping
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.flapCancel[l.ID] = cancel
-	br := network.BridgeNameForLink(l.ID)
-	go network.Flapper(br, 700*time.Millisecond, ctx.Done(), func(up bool) {
-		s.Emit("link_flap", l.Source.NodeID, fmt.Sprintf("link %s %s (flapping)", l.ID, map[bool]string{true: "up", false: "down"}[up]))
-	})
+	s.mu.Unlock()
+	go func() {
+		up := true
+		t := time.NewTicker(700 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				up = !up
+				for _, e := range []store.End{l.Source, l.Target} {
+					if n, err := s.Store.GetNode(e.NodeID); err == nil {
+						if p := findPort(n, e.PortID); p != nil {
+							s.applyCarrierForce(n, *p, up, true)
+						}
+					}
+				}
+				s.Emit("link_flap", l.Source.NodeID, fmt.Sprintf("link %s %s (flapping)", l.ID, map[bool]string{true: "up", false: "down"}[up]))
+			}
+		}
+	}()
 }
 
 // --- WebSocket ---
