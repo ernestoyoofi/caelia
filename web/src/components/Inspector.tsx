@@ -327,6 +327,15 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
             ) : null}
             <KV k="Firmware / machine" v={`${node.firmware} · ${node.machine}`} />
             {isVM ? <KV k="CPU / RAM" v={`${node.cpu} vCPU · ${node.ram_mb} MB${node.locked ? " (from template)" : ""}`} /> : <KV k="Resources" v="Passive device, 0 MB RAM" />}
+            {isSegment ? (
+              <p className="text-[11px] leading-relaxed text-neutral-400">
+                {node.subtype === "cloud"
+                  ? "VMs wired to this segment must use an IP in the same prefix as the interface IP and set their default gateway to that interface IP, otherwise they can reach the gateway but nothing beyond it. RouterOS: /ip route add gateway=<interface IP>. Alpine: ip route add default via <interface IP>."
+                  : node.subtype === "expose"
+                    ? "WireGuard clients reach this subnet only. VMs here should reply via the interface IP as their default gateway so return traffic finds the tunnel."
+                    : "VMs here use the interface IP as their default gateway. The segment subnet is advertised to your tailnet; approve the route in the Tailscale admin console."}
+              </p>
+            ) : null}
             <KV k="Networking" v={ws?.host?.networking_mode === "socket" ? "socket/multicast (fallback, slower)" : "tap (native)"} />
             {node.subtype === "tailnet" ? (
               <>
