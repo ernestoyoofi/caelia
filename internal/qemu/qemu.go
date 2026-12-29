@@ -684,7 +684,7 @@ func (r *Runner) QMPSend(uid, cmd string) error {
 
 // SetNICLink sets the guest-visible carrier state of one NIC (QMP set_link).
 // The name is tried as netdev id first, then as device id.
-func (r *Runner) SetNICLink(uid, netdevID string, up bool) error {
+func (r *Runner) SetNICLink(uid, netdevID, deviceID string, up bool) error {
 	s, err := r.sessionFor(uid)
 	if err != nil {
 		return err
@@ -692,8 +692,7 @@ func (r *Runner) SetNICLink(uid, netdevID string, up bool) error {
 	if _, err := s.call("set_link", map[string]any{"name": netdevID, "up": up}); err == nil {
 		return nil
 	}
-	devID := "nic" + strings.TrimPrefix(netdevID, "net")
-	_, err = s.call("set_link", map[string]any{"name": devID, "up": up})
+	_, err = s.call("set_link", map[string]any{"name": deviceID, "up": up})
 	return err
 }
 

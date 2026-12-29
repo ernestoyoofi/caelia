@@ -1484,18 +1484,16 @@ func (s *Server) applyCarrierForce(n *store.Node, p store.Port, up bool, force b
 	if s.carrierState == nil {
 		s.carrierState = map[string]bool{}
 	}
-	if !force && s.carrierState[key] == up {
-		if _, seen := s.carrierState[key]; seen {
-			s.carrierMu.Unlock()
-			return
-		}
-	}
 	s.carrierState[key] = up
 	s.carrierMu.Unlock()
+	// Intentionally not deduped: a set_link issued while the guest driver
+	// is still probing can be overwritten by the device reset that follows,
+	// so the monitor re-asserts the correct carrier state every tick.
+	_ = force
 	if s.Runner.NetMode == "socket" {
 		for i, pp := range n.Ports {
 			if pp.PortID == p.PortID {
-				_ = s.Runner.SetNICLink(n.UID, fmt.Sprintf("net%d", i), up)
+				_ = s.Runner.SetNICLink(n.UID, fmt.Sprintf("net%d", i), "nic"+p.PortID, up)
 				break
 			}
 		}
