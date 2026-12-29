@@ -4,7 +4,7 @@ import { Button, Card, Checkbox, Label, ListBox, Modal, Select } from "@heroui/r
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { FaTowerBroadcast, FaNetworkWired, FaLaptop, FaWrench } from "react-icons/fa6";
+import { FaCloud, FaInfinity, FaKey, FaTowerBroadcast, FaNetworkWired, FaLaptop, FaWrench } from "react-icons/fa6";
 import Xmark from "@gravity-ui/icons/Xmark";
 import ArrowLeft from "@gravity-ui/icons/ArrowLeft";
 import ArrowRight from "@gravity-ui/icons/ArrowRight";
@@ -14,13 +14,16 @@ import type { ArchiveInfo, Profile } from "../types";
 
 const EMPTY_PROFILES: Profile[] = [];
 
-type Category = "router" | "switch" | "compute" | "custom";
+type Category = "router" | "switch" | "compute" | "custom" | "cloud" | "expose" | "tailnet";
 type CustomMode = "blank" | "manual" | "template";
 
 const CATEGORIES: { id: Category; title: string; desc: string; Icon: React.ComponentType<{ className?: string }> }[] = [
   { id: "router", title: "Router", desc: "Route between networks. MikroTik CHR, OpenWrt, or FRR with fixed hardware profiles.", Icon: FaTowerBroadcast },
   { id: "switch", title: "Switch", desc: "Forward frames inside one network. Managed (OpenWrt) or unmanaged Linux bridge with zero VM cost.", Icon: FaNetworkWired },
   { id: "compute", title: "Machine", desc: "A general purpose computer. Alpine Linux laptop, PC, or server for endpoints and services.", Icon: FaLaptop },
+  { id: "cloud", title: "Cloud", desc: "Internet gateway for the whole workspace. NATs every wired VM out through the host. Only one per workspace.", Icon: FaCloud },
+  { id: "expose", title: "Exposes", desc: "WireGuard access node: reach your routers, machines, and switches from outside. Clients are created in Config. Only one per workspace.", Icon: FaKey },
+  { id: "tailnet", title: "Tailnet", desc: "Tailscale segment: join with an auth key and reach the workspace over your tailnet. Subnet is customizable; any number allowed.", Icon: FaInfinity },
   { id: "custom", title: "Custom", desc: "Blank canvas. You define the image, ports, and every QEMU option yourself.", Icon: FaWrench },
 ];
 
@@ -200,6 +203,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const open = useStore((s) => s.createOpen);
   const setOpen = useStore((s) => s.setCreateOpen);
   const profiles = useStore((s) => s.workspace?.profiles ?? EMPTY_PROFILES);
+  const wsNodes = useStore((s) => s.workspace?.nodes);
   const wsHost = useStore((s) => s.workspace?.host);
   const toast = useStore((s) => s.toast);
   const [step, setStep] = useState(0);
@@ -234,11 +238,13 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const [ciDnsSrv, setCiDnsSrv] = useState("");
   const [ciIps, setCiIps] = useState<Record<string, string>>({});
   const [ciModes, setCiModes] = useState<Record<string, string>>({});
+  const [subnetInput, setSubnetInput] = useState("");
+  const [authKeyInput, setAuthKeyInput] = useState("");
   const baseImages = useBaseImages(open);
 
   const resetSummary = () => {
     setName(""); setImage(""); setCustomOpts(""); setMachine(""); setFirmware("");
-    setMacPrefix(""); setPortCount("0"); setPortKind("ethernet"); setSecureBoot(false); setCiEnabled(false); setCiUser(""); setCiPass(""); setCiDnsInt(""); setCiDnsSrv(""); setCiIps({}); setCiModes({}); setPowerOn(false); setUseWizard(false);
+    setMacPrefix(""); setPortCount("0"); setPortKind("ethernet"); setSecureBoot(false); setCiEnabled(false); setCiUser(""); setCiPass(""); setCiDnsInt(""); setCiDnsSrv(""); setCiIps({}); setCiModes({}); setSubnetInput(""); setAuthKeyInput(""); setPowerOn(false); setUseWizard(false);
     setWizUser(""); setWizPass(""); setWizDnsInt(""); setWizDnsSrv(""); setWizAddr(""); setWizMode("static");
     setConfirmReset(false);
   };
@@ -319,6 +325,10 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
         body.port_kind = portKind;
       }
       if (effectiveFirmware === "uefi") body.secure_boot = secureBoot;
+      if (category === "cloud" || category === "expose" || category === "tailnet") {
+        if (subnetInput.trim()) body.subnet = subnetInput.trim();
+        if (category === "tailnet" && authKeyInput.trim()) body.auth_key = authKeyInput.trim();
+      }
       if (category === "compute" && !isCustom && useWizard) {
         body.wizard = {
           username: wizUser,
@@ -354,7 +364,16 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const pickCategory = (id: Category) => {
     setCategory(id);
     resetSummary();
-    if (id !== "custom") {
+    const segDefaults: Partial<Record<Category, [string, string]>> = {
+      cloud: ["cloud-nat-gateway", "10.0.0.0/22"],
+      expose: ["exposes-wg", "10.0.6.0/24"],
+      tailnet: ["tailnet-segment", "10.0.7.0/24"],
+    };
+    if (segDefaults[id]) {
+      const [pid, subnet] = segDefaults[id]!;
+      setProfileId(pid);
+      setSubnetInput(subnet);
+    } else if (id !== "custom") {
       const f = profiles.find((p) => p.type === id);
       setProfileId(f?.id ?? "");
     } else {
@@ -435,6 +454,31 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                           </Card>
                         </button>
                       ))}
+                    </div>
+                  </motion.div>
+                ) : step === 1 && (category === "cloud" || category === "expose" || category === "tailnet") ? (
+                  <motion.div key="seg" custom={direction} variants={stepVariants} initial="enter" animate="center" exit="exit" transition={{ duration: 0.24, ease: [0.4, 0, 0.2, 1] }}>
+                    <p className="mb-1 text-[15px] font-medium">{category === "cloud" ? "Cloud gateway setup" : category === "expose" ? "Exposes setup" : "Tailnet setup"}</p>
+                    <p className="mb-3 text-[12px] leading-relaxed text-neutral-400">
+                      {category === "cloud"
+                        ? "One shared segment for the whole workspace. Wired VMs can reach the internet through the host NAT. Only one Cloud node is allowed."
+                        : category === "expose"
+                          ? "WireGuard access point. Clients created in Config reach this segment (default 10.0.6.0/24, gateway 10.0.6.1) only. Only one Exposes node is allowed."
+                          : "Connects this segment to your Tailscale network. The subnet will be advertised as a route; approve it in the Tailscale admin console. Any number of Tailnet nodes is allowed, and internet access still works through the host."}
+                    </p>
+                    <div className="space-y-2">
+                      <label className="block">
+                        <span className="mb-1 block text-[12px] text-neutral-500">Segment subnet (CIDR)</span>
+                        <input className={`${inputCls} mono`} value={subnetInput} onChange={(e) => setSubnetInput(e.target.value)} placeholder={category === "cloud" ? "10.0.0.0/22" : category === "expose" ? "10.0.6.0/24" : "10.0.7.0/24"} aria-label="Segment subnet" />
+                      </label>
+                      {category === "tailnet" ? (
+                        <label className="block">
+                          <span className="mb-1 block text-[12px] text-neutral-500">Tailscale auth key</span>
+                          <input className={`${inputCls} mono`} type="password" value={authKeyInput} onChange={(e) => setAuthKeyInput(e.target.value)} placeholder="tskey-auth-..." aria-label="Tailscale auth key" />
+                          <span className="mt-1 block text-[11px] text-neutral-400">Stored on the server and used only for `tailscale up` on this host. Create reusable keys in the Tailscale admin console.</span>
+                        </label>
+                      ) : null}
+                      <Button size="sm" className="rounded-full bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" onPress={() => { setDirection(1); setStep(2); }}>Review configuration</Button>
                     </div>
                   </motion.div>
                 ) : step === 1 && !isCustom ? (
@@ -761,12 +805,22 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [jobMsg, setJobMsg] = useState("");
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [wgEndpoint, setWgEndpoint] = useState("");
+  const [wgPort, setWgPort] = useState(4571);
+  const [wgClients, setWgClients] = useState<{ name: string; public_key: string; ip: string }[]>([]);
+  const [wgName, setWgName] = useState("");
+  const [wgConfigOut, setWgConfigOut] = useState("");
   const [importFile, setImportFile] = useState<File | null>(null);
   const [openKeyFile, setOpenKeyFile] = useState<File | null>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
 
   const load = async () => {
     try { setArchives((await api.archives()) as ArchiveInfo[]); } catch { /* keep */ }
+    try {
+      const ep = await api.wgEndpoint();
+      if (ep) { setWgEndpoint(ep.endpoint ?? ""); setWgPort(ep.port ?? 4571); }
+      setWgClients(await api.wgClients());
+    } catch { /* keep */ }
     try { setImages(await api.baseImages()); } catch { /* keep */ }
     try { setStorage(await api.storage()); } catch { /* keep */ }
   };
@@ -937,6 +991,69 @@ export function ConfigSheet({ onChanged }: { onChanged: () => Promise<void> }) {
                       </li>
                     ))}
                   </ul>
+                )}
+              </div>
+
+              <h3 className="mb-2 mt-6 text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Exposes (WireGuard clients)</h3>
+              <div className="space-y-2.5 rounded-2xl bg-neutral-50 p-3.5 dark:bg-neutral-800/60">
+                <p className="text-[12px] leading-relaxed text-neutral-500">
+                  Clients connect to this host over WireGuard (UDP <span className="mono">{wgPort}</span>) and reach only the exposed workspace subnets.
+                  Set the public endpoint below first, then create a client and download its config.
+                </p>
+                <div className="flex gap-2">
+                  <input className="min-w-0 flex-1 rounded-lg border border-neutral-200 px-2.5 py-2 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={wgEndpoint} onChange={(e) => setWgEndpoint(e.target.value)} placeholder="Public host IP or hostname" aria-label="Public endpoint for WireGuard clients" />
+                  <Button size="sm" variant="secondary" className="shrink-0 rounded-full" onPress={async () => {
+                    try { await api.wgSaveEndpoint(wgEndpoint); toast("Endpoint saved", "success"); }
+                    catch (e: any) { toast(e.message, "error"); }
+                  }}>Save</Button>
+                </div>
+                <div className="flex gap-2">
+                  <input className="min-w-0 flex-1 rounded-lg border border-neutral-200 px-2.5 py-2 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={wgName} onChange={(e) => setWgName(e.target.value)} placeholder="Client name (e.g. laptop)" aria-label="WireGuard client name" />
+                  <Button size="sm" className="shrink-0 rounded-full bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" isDisabled={!wgName.trim()} onPress={async () => {
+                    try {
+                      const r = await api.wgCreateClient(wgName.trim(), wgEndpoint || undefined);
+                      setWgConfigOut(r.config);
+                      toast(`Client ${r.name} created (${r.ip})`, "success");
+                      setWgClients(await api.wgClients());
+                    } catch (e: any) { toast(e.message, "error"); }
+                  }}>Create client</Button>
+                </div>
+                {wgConfigOut ? (
+                  <div>
+                    <pre className="mono max-h-44 overflow-auto rounded-lg bg-neutral-900 p-3 text-[11px] leading-relaxed text-neutral-100">{wgConfigOut}</pre>
+                    <Button size="sm" variant="secondary" className="mt-1.5 rounded-full" onPress={() => {
+                      const blob = new Blob([wgConfigOut], { type: "text/plain" });
+                      const a = document.createElement("a");
+                      a.href = URL.createObjectURL(blob);
+                      a.download = `${wgName.trim() || "client"}.conf`;
+                      a.click();
+                      URL.revokeObjectURL(a.href);
+                    }}>Download .conf</Button>
+                    <p className="mt-1 text-[11px] text-neutral-400">Contains the client private key. Shown once; store it safely.</p>
+                  </div>
+                ) : null}
+                {wgClients.length ? (
+                  <ul className="divide-y divide-neutral-100 rounded-xl border border-neutral-100 dark:divide-neutral-800 dark:border-neutral-800">
+                    {wgClients.map((c) => (
+                      <li key={c.name} className="flex items-center gap-2 px-3 py-2">
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[12px] font-medium">{c.name}</span>
+                          <span className="mono block truncate text-[11px] text-neutral-400">{c.ip} · {c.public_key.slice(0, 12)}...</span>
+                        </span>
+                        <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => setConfirmReq({
+                          title: "Delete this client?",
+                          message: `WireGuard client ${c.name} will be removed from the Exposes server. Its config stops working immediately.`,
+                          confirmLabel: "Delete client",
+                          run: async () => {
+                            try { await api.wgDeleteClient(c.name); toast("Client deleted", "success"); setWgClients(await api.wgClients()); }
+                            catch (e: any) { toast(e.message, "error"); }
+                          },
+                        })}>Delete</Button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-[12px] text-neutral-400">No WireGuard clients yet.</p>
                 )}
               </div>
 

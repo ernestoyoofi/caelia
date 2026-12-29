@@ -18,6 +18,7 @@ interface State {
   user: string | null;
   selectedUid: string | null;
   selectedLinkId: string | null;
+  selectedShapeId: string | null;
   selectedUids: string[];
   inspectorOpen: boolean;
   telemetry: Record<string, Telemetry>;
@@ -39,6 +40,7 @@ interface State {
   setUser: (u: string | null) => void;
   selectNode: (uid: string | null) => void;
   selectLink: (id: string | null) => void;
+  selectShape: (id: string | null) => void;
   setTelemetry: (uid: string, t: Telemetry) => void;
   pushHistory: (uid: string, p: MetricPoint) => void;
   toast: (text: string, kind?: ToastItem["kind"]) => void;
@@ -75,6 +77,7 @@ export const useStore = create<State>((set) => ({
   user: null,
   selectedUid: null,
   selectedLinkId: null,
+  selectedShapeId: null,
   selectedUids: [],
   inspectorOpen: false,
   telemetry: {},
@@ -98,11 +101,13 @@ export const useStore = create<State>((set) => ({
     set((s) => ({
       selectedUid: uid,
       selectedLinkId: null,
+  selectedShapeId: null,
       inspectorOpen: !!uid,
       // Opening any panel closes the others: focus moves to the new one.
       configOpen: uid ? false : s.configOpen,
     })),
-  selectLink: (id) => set((s) => ({ selectedLinkId: id, selectedUid: id ? null : s.selectedUid, inspectorOpen: !!id, configOpen: id ? false : s.configOpen })),
+  selectLink: (id) => set((s) => ({ selectedLinkId: id, selectedUid: id ? null : s.selectedUid, selectedShapeId: id ? null : s.selectedShapeId, inspectorOpen: !!id, configOpen: id ? false : s.configOpen })),
+  selectShape: (id) => set((s) => ({ selectedShapeId: id, selectedUid: id ? null : s.selectedUid, selectedLinkId: id ? null : s.selectedLinkId, inspectorOpen: !!id, configOpen: id ? false : s.configOpen })),
   setTelemetry: (uid, t) => set((s) => ({ telemetry: { ...s.telemetry, [uid]: t } })),
   pushHistory: (uid, p) =>
     set((s) => {
@@ -122,7 +127,7 @@ export const useStore = create<State>((set) => ({
   setConfigOpen: (configOpen) =>
     set((s) =>
       configOpen
-        ? { configOpen: true, inspectorOpen: false, selectedUid: null, selectedLinkId: null, selectedUids: [] }
+        ? { configOpen: true, inspectorOpen: false, selectedUid: null, selectedLinkId: null, selectedShapeId: null, selectedUids: [] }
         : { configOpen: false },
     ),
   // setConsoleUid(uid) opens that session; setConsoleUid(null) only hides
@@ -141,7 +146,7 @@ export const useStore = create<State>((set) => ({
   setSelectedUids: (selectedUids) =>
     set((s) =>
       selectedUids.length > 1
-        ? { selectedUids, configOpen: false, inspectorOpen: false, selectedUid: null, selectedLinkId: null }
+        ? { selectedUids, configOpen: false, inspectorOpen: false, selectedUid: null, selectedLinkId: null, selectedShapeId: null }
         : { selectedUids, configOpen: s.configOpen },
     ),
   setTheme: (theme) => {

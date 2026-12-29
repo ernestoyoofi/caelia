@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
+  ReactFlowProvider,
   Background,
   BackgroundVariant,
   MiniMap,
   useNodesState,
+  useReactFlow,
   useEdgesState,
   type Node,
   type Edge,
@@ -13,6 +15,7 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { Button, Spinner } from "@heroui/react";
 import CirclePlus from "@gravity-ui/icons/CirclePlus";
+import { FaFont, FaNoteSticky, FaRegSquare } from "react-icons/fa6";
 import Gear from "@gravity-ui/icons/Gear";
 import ArrowRightFromLine from "@gravity-ui/icons/ArrowRightFromLine";
 import { api, bindEventsSocket, eventsWsUrl, getToken, sendDragPositions, setToken, ApiError } from "./api";
@@ -278,7 +281,9 @@ export default function App() {
 
   return (
     <div className={`${wrapClass}h-full text-neutral-900 dark:text-neutral-100`} style={{ background: resolvedTheme === "dark" ? "#0a0a0b" : "#eeeeee" }}>
-      <Canvas onChanged={refresh} />
+      <ReactFlowProvider>
+        <Canvas onChanged={refresh} />
+      </ReactFlowProvider>
       <Inspector onChanged={refresh} />
       <Tour />
       <Toasts />
@@ -414,6 +419,8 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const setUser = useStore((s) => s.setUser);
   const toast = useStore((s) => s.toast);
   const selectNode = useStore((s) => s.selectNode);
+  const selectShape = useStore((s) => s.selectShape);
+  const rf = useReactFlow();
   const selectLink = useStore((s) => s.selectLink);
   const setCreateOpen = useStore((s) => s.setCreateOpen);
   const setConfigOpen = useStore((s) => s.setConfigOpen);
@@ -554,6 +561,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   }, []);
 
   const handleNodeClick = useCallback((_: any, n: Node) => {
+    if (n.type === "shape") { selectShape(n.id); return; }
     if (n.type !== "vm" && n.type !== "passive") return;
     const st = useStore.getState();
     const pending = st.pendingCable;
@@ -577,7 +585,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       return;
     }
     selectNode(n.id);
-  }, [selectNode, createCable, toast]);
+  }, [selectNode, selectShape, createCable, toast]);
   const handleEdgeClick = useCallback((_: any, e: Edge) => selectLink(e.id), [selectLink]);
   const handlePaneClick = useCallback(() => {
     selectNode(null); selectLink(null); setSelectedUids([]); setCtxMenu(null);
@@ -597,6 +605,22 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const ctxAct = async (fn: () => Promise<unknown>) => {
     setCtxMenu(null);
     try { await fn(); await onChanged(); } catch (e: any) { toast(e.message, "error"); }
+  };
+
+  const createShape = async (kind: string) => {
+    const center = rf.screenToFlowPosition({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
+    const isNote = kind === "note";
+    const created: any = await api.upsertShape({
+      kind,
+      x: center.x - 90, y: center.y - 55,
+      width: 180, height: isNote ? 120 : 110,
+      text: kind === "text" ? "Label" : isNote ? "New note" : "",
+      color: isNote ? "#fef3c7" : "#111827",
+    }).catch((e: any) => { toast(e.message, "error"); return null; });
+    if (created?.id) {
+      await onChanged();
+      selectShape(created.id);
+    }
   };
 
   const [logoutConfirm, setLogoutConfirm] = useState<ConfirmRequest | null>(null);
@@ -684,6 +708,11 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         onNodeDragStop={async (_, n) => {
           interacting.current = false;
           const abs = (n as any).positionAbsolute ?? n.position;
+          if (n.type === "shape") {
+            const sh = (n.data as any).shape;
+            try { await api.upsertShape({ ...sh, x: abs.x, y: abs.y }); } catch { /* resync later */ }
+            return;
+          }
           try {
             if (n.type === "rack") {
               // Move the whole rack: persist member positions by the same delta.
@@ -742,6 +771,24 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         <div className="flex items-center gap-1.5 rounded-full bg-white/85 px-2.5 py-1 text-[11px] text-neutral-500 shadow backdrop-blur dark:bg-neutral-800/85 dark:text-neutral-300" role="status" aria-label={`${onlineCount} ${onlineCount === 1 ? "device" : "devices"} online`}>
           <span className="size-1.5 rounded-full bg-green-500" aria-hidden />
           {onlineCount} {onlineCount === 1 ? "device" : "devices"} online
+        </div>
+        <div className="flex gap-1.5" role="toolbar" aria-label="Canvas annotations">
+          {([
+            ["rect", <FaRegSquare key="i" className="size-4" />, "Add rectangle shape"],
+            ["text", <FaFont key="i" className="size-4" />, "Add text label"],
+            ["note", <FaNoteSticky key="i" className="size-4" />, "Add sticky note"],
+          ] as [string, React.ReactNode, string][]).map(([kind, icon, label]) => (
+            <motion.button
+              key={kind}
+              type="button"
+              whileHover={{ scale: 1.06 }} whileTap={{ scale: 0.94 }}
+              aria-label={label} title={label}
+              className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-white/90 text-neutral-600 shadow backdrop-blur transition hover:bg-white dark:bg-neutral-800/90 dark:text-neutral-300 dark:hover:bg-neutral-800"
+              onClick={() => void createShape(kind)}
+            >
+              {icon}
+            </motion.button>
+          ))}
         </div>
       </div>
 

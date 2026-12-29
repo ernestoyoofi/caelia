@@ -315,7 +315,22 @@ RackNode.displayName = "RackNode";
 export const ShapeNode = memo(({ data, selected }: NodeProps) => {
   const shape = (data as any).shape;
   if (shape.kind === "text") {
-    return <div className={`px-1 text-[13px] font-medium ${selected ? "outline-1 outline-current" : ""}`}>{shape.text || "Text"}</div>;
+    return <div className={`px-1 text-[13px] font-medium whitespace-pre-wrap ${selected ? "outline-1 outline-current" : ""}`}>{shape.text || "Text"}</div>;
+  }
+  if (shape.kind === "note") {
+    return (
+      <div
+        className="rounded-lg p-3 shadow-sm"
+        style={{
+          width: shape.width ?? 180, height: shape.height ?? 120,
+          background: shape.color || "#fef3c7",
+          color: "#44403c",
+          outline: selected ? "1.5px solid #111111" : undefined,
+        }}
+      >
+        <div className="text-[12px] leading-snug whitespace-pre-wrap break-words">{shape.text || "Note"}</div>
+      </div>
+    );
   }
   return (
     <div
@@ -327,7 +342,7 @@ export const ShapeNode = memo(({ data, selected }: NodeProps) => {
         outline: selected ? "1.5px solid currentColor" : undefined,
       }}
     >
-      {shape.text ? <div className="px-2 pt-1.5 text-[12px]">{shape.text}</div> : null}
+      {shape.text ? <div className="px-2 pt-1.5 text-[12px] whitespace-pre-wrap">{shape.text}</div> : null}
     </div>
   );
 });

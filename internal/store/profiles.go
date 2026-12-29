@@ -183,6 +183,27 @@ var Profiles = []Profile{
 			{Label: "lan1", Kind: "rj45", GuestIface: "lan1", Slot: "onboard"},
 		}},
 	{ID: "custom-node", Label: "Custom Node (bebas, non-hw)", Type: "custom", Firmware: "bios", Machine: "q35", NICModel: "virtio-net-pci", Image: "", CPU: 1, RAMMB: 512, Locked: false, Ports: []PortDef{}},
+	{ID: "cloud-nat-gateway", Label: "Cloud (Internet Gateway)", Type: "passive", Subtype: "cloud", Firmware: "bios", Machine: "pc", CPU: 0, RAMMB: 0, Locked: true,
+		Ports: []PortDef{
+			{Label: "cloud1", Kind: "ethernet", GuestIface: "cloud1", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "cloud2", Kind: "ethernet", GuestIface: "cloud2", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "cloud3", Kind: "ethernet", GuestIface: "cloud3", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "cloud4", Kind: "ethernet", GuestIface: "cloud4", Slot: "onboard", SpeedMbps: 1000},
+		}},
+	{ID: "exposes-wg", Label: "Exposes (WireGuard Access)", Type: "passive", Subtype: "expose", Firmware: "bios", Machine: "pc", CPU: 0, RAMMB: 0, Locked: true,
+		Ports: []PortDef{
+			{Label: "expose1", Kind: "ethernet", GuestIface: "expose1", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "expose2", Kind: "ethernet", GuestIface: "expose2", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "expose3", Kind: "ethernet", GuestIface: "expose3", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "expose4", Kind: "ethernet", GuestIface: "expose4", Slot: "onboard", SpeedMbps: 1000},
+		}},
+	{ID: "tailnet-segment", Label: "Tailnet (Tailscale Segment)", Type: "passive", Subtype: "tailnet", Firmware: "bios", Machine: "pc", CPU: 0, RAMMB: 0, Locked: true,
+		Ports: []PortDef{
+			{Label: "tailnet1", Kind: "ethernet", GuestIface: "tailnet1", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "tailnet2", Kind: "ethernet", GuestIface: "tailnet2", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "tailnet3", Kind: "ethernet", GuestIface: "tailnet3", Slot: "onboard", SpeedMbps: 1000},
+			{Label: "tailnet4", Kind: "ethernet", GuestIface: "tailnet4", Slot: "onboard", SpeedMbps: 1000},
+		}},
 }
 
 func ProfileByID(id string) (*Profile, bool) {
@@ -207,6 +228,28 @@ func PCIBase(slot string) int {
 }
 
 func IsPassive(n *Node) bool { return n.Type == "passive" }
+
+// IsSegmentNode reports whether the node is a shared L2 segment with a
+// host-side gateway address (cloud NAT, WireGuard exposes, tailnet).
+func IsSegmentNode(n *Node) bool {
+	return n.Subtype == "cloud" || n.Subtype == "expose" || n.Subtype == "tailnet"
+}
+
+// SegmentSubnet returns the node's segment CIDR or its subtype default.
+func (n *Node) SegmentSubnet() string {
+	if n.Subnet != "" {
+		return n.Subnet
+	}
+	switch n.Subtype {
+	case "cloud":
+		return "10.0.0.0/22"
+	case "expose":
+		return "10.0.6.0/24"
+	case "tailnet":
+		return "10.0.7.0/24"
+	}
+	return ""
+}
 
 func IsBridgeSwitch(n *Node) bool {
 	return n.Type == "switch" && n.Subtype == "unmanaged"

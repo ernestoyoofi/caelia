@@ -44,6 +44,7 @@ type Node struct {
 	BootPriority   string   `json:"boot_priority,omitempty"` // disk|cd|network|menu
 	MACPrefix      string   `json:"mac_prefix,omitempty"`
 	SecureBoot     bool     `json:"secure_boot,omitempty"`
+	Subnet         string   `json:"subnet,omitempty"` // cloud/expose/tailnet segment CIDR
 	UnmountedDisks []string `json:"unmounted_disks,omitempty"` // disk filenames currently not attached
 	Firmware       string   `json:"firmware"` // bios|uefi
 	Machine        string   `json:"machine"`  // pc|q35
@@ -181,6 +182,7 @@ func (s *Store) migrate() error {
 		`CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, pass_hash TEXT)`,
 		`CREATE TABLE IF NOT EXISTS sessions(jti TEXT PRIMARY KEY, username TEXT, expires_at TEXT, created_at TEXT)`,
 		`CREATE TABLE IF NOT EXISTS login_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT, ip TEXT, created_at TEXT)`,
+		`CREATE TABLE IF NOT EXISTS wg_clients(name TEXT PRIMARY KEY, pubkey TEXT, ip TEXT, created_at TEXT)`,
 	}
 	for _, q := range stmts {
 		if _, err := s.db.Exec(q); err != nil {
@@ -609,4 +611,39 @@ func (s *Store) ImportDoc(doc map[string]any) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// --- WireGuard expose clients ---
+
+type WGClient struct {
+	Name      string `json:"name"`
+	PublicKey string `json:"public_key"`
+	IP        string `json:"ip"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (s *Store) WGClients() []WGClient {
+	rows, err := s.db.Query(`SELECT name, pubkey, ip, created_at FROM wg_clients ORDER BY created_at, name`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	out := []WGClient{}
+	for rows.Next() {
+		var c WGClient
+		if err := rows.Scan(&c.Name, &c.PublicKey, &c.IP, &c.CreatedAt); err == nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (s *Store) AddWGClient(c WGClient) error {
+	_, err := s.db.Exec(`INSERT INTO wg_clients(name, pubkey, ip, created_at) VALUES(?,?,?,?)`, c.Name, c.PublicKey, c.IP, c.CreatedAt)
+	return err
+}
+
+func (s *Store) DeleteWGClient(name string) error {
+	_, err := s.db.Exec(`DELETE FROM wg_clients WHERE name=?`, name)
+	return err
 }

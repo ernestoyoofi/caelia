@@ -1,4 +1,4 @@
-name: Docker (GHCR)
+name: Docker (GHCR multi-arch)
 
 on:
   push:
@@ -16,16 +16,19 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.variant }})
-    runs-on: ubuntu-latest
+    name: Build ${{ matrix.variant }} (${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: clean
-            target: clean
-          - variant: full
-            target: full
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+        variant: [clean, full]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,28 +41,55 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Image metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/ernestoyoofi/caelia
-          flavor: |
-            prefix=
-          tags: |
-            type=raw,value=${{ matrix.variant }}
-            type=raw,value=latest,enable=${{ matrix.variant == 'full' && github.ref_type == 'tag' }}
-            type=semver,pattern={{version}},enable=${{ github.ref_type == 'tag' }}
-            type=sha,prefix=sha-,format=short
-
-      - name: Build and push
+      # Each architecture builds on its own machine and pushes its own
+      # per-arch image tag; the merge job below combines them into one
+      # multi-arch manifest per variant.
+      - name: Build and push ${{ matrix.variant }}-${{ matrix.arch }}
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile
-          target: ${{ matrix.target }}
-          platforms: linux/amd64
+          target: ${{ matrix.variant }}
+          platforms: ${{ matrix.platform }}
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+          tags: ghcr.io/ernestoyoofi/caelia:${{ matrix.variant }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+  merge:
+    name: Merge multi-arch manifests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create multi-arch manifest for clean
+        run: |
+          docker buildx imagetools create \
+            -t ghcr.io/ernestoyoofi/caelia:clean \
+            ghcr.io/ernestoyoofi/caelia:clean-amd64 \
+            ghcr.io/ernestoyoofi/caelia:clean-arm64
+
+      - name: Create multi-arch manifest for full (+ latest/version on tags)
+        run: |
+          ARGS=(-t ghcr.io/ernestoyoofi/caelia:full)
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            ARGS+=(-t ghcr.io/ernestoyoofi/caelia:latest)
+            ARGS+=(-t "ghcr.io/ernestoyoofi/caelia:${GITHUB_REF_NAME}")
+            ARGS+=(-t "ghcr.io/ernestoyoofi/caelia:${GITHUB_REF_NAME}-clean")
+          fi
+          docker buildx imagetools create "${ARGS[@]}" \
+            ghcr.io/ernestoyoofi/caelia:full-amd64 \
+            ghcr.io/ernestoyoofi/caelia:full-arm64
+
+      - name: Inspect final manifests
+        run: |
+          docker buildx imagetools inspect ghcr.io/ernestoyoofi/caelia:clean
+          docker buildx imagetools inspect ghcr.io/ernestoyoofi/caelia:full

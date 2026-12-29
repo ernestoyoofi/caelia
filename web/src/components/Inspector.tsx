@@ -109,11 +109,13 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const ws = useStore((s) => s.workspace);
   const selectedUid = useStore((s) => s.selectedUid);
   const selectedLinkId = useStore((s) => s.selectedLinkId);
+  const selectedShapeId = useStore((s) => s.selectedShapeId);
   const open = useStore((s) => s.inspectorOpen);
   const pending = useStore((s) => s.pendingCable);
   const setPending = useStore((s) => s.setPendingCable);
   const setConsoleUid = useStore((s) => s.setConsoleUid);
   const selectNode = useStore((s) => s.selectNode);
+  const selectShape = useStore((s) => s.selectShape);
   const selectLink = useStore((s) => s.selectLink);
   const toast = useStore((s) => s.toast);
   const telemetry = useStore((s) => s.telemetry);
@@ -157,7 +159,8 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
 
   const link = selectedLinkId ? linkById(ws, selectedLinkId) : undefined;
   const node = selectedUid ? nodeByUid(ws, selectedUid) : undefined;
-  const close = () => { selectNode(null); selectLink(null); };
+  const close = () => { selectNode(null); selectLink(null); selectShape(null); };
+  const shape = selectedShapeId ? ws?.shapes.find((s) => s.id === selectedShapeId) : undefined;
 
   const isVM = !!node && node.type !== "passive" && !(node.type === "switch" && node.subtype === "unmanaged");
   const on = !!node && (node.observed_state === "running" || (node.type === "passive" && node.power !== "off"));
@@ -193,6 +196,8 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
     <SelectionPanel key="selection" uids={selectedUids} onChanged={onChanged} />
   ) : link && !node && open ? (
     <LinkInspector key="link" link={link} onClose={close} onChanged={onChanged} />
+  ) : shape && open ? (
+    <ShapeInspector key={`shape-${shape.id}`} shape={shape} onClose={close} onChanged={onChanged} />
   ) : node && open ? (
     <motion.aside
       key="node"
@@ -289,6 +294,9 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           <div className="space-y-1 text-[13px]">
             <KV k="Type" v={`${node.type}${node.subtype ? " / " + node.subtype : ""}`} />
             <KV k="Profile" v={node.profile} />
+            {(node.subtype === "cloud" || node.subtype === "expose" || node.subtype === "tailnet") ? (
+              <KV k="Segment subnet" v={node.subnet || (node.subtype === "cloud" ? "10.0.0.0/22" : node.subtype === "expose" ? "10.0.6.0/24" : "10.0.7.0/24")} />
+            ) : null}
             <KV k="Firmware / machine" v={`${node.firmware} · ${node.machine}`} />
             {isVM ? <KV k="CPU / RAM" v={`${node.cpu} vCPU · ${node.ram_mb} MB${node.locked ? " (from template)" : ""}`} /> : <KV k="Resources" v="Passive device, 0 MB RAM" />}
             <KV k="Networking" v={ws?.host?.networking_mode === "socket" ? "socket/multicast (fallback, slower)" : "tap (native)"} />
@@ -845,6 +853,108 @@ function NumField({ label, value, onChange, step }: { label: string; value: numb
   );
 }
 
+
+
+function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; kind: string; x: number; y: number; width?: number; height?: number; text?: string; color?: string }; onClose: () => void; onChanged: () => Promise<void> }) {
+  const toast = useStore((s) => s.toast);
+  const sheet = useSheetResize();
+  const [text, setText] = useState(shape.text ?? "");
+  const [w, setW] = useState(shape.width ?? 180);
+  const [h, setH] = useState(shape.height ?? 110);
+  const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const borderColors = ["#111827", "#2563eb", "#1a7f37", "#d97706", "#c0392b", "#7c3aed"];
+  const noteColors = ["#fef3c7", "#fecdd3", "#dbeafe", "#dcfce7", "#f3e8ff"];
+  const colors = shape.kind === "note" ? noteColors : borderColors;
+  const title = shape.kind === "note" ? "Sticky note" : shape.kind === "text" ? "Text label" : "Shape";
+
+  const save = async (patch: Record<string, unknown>, okMsg?: string) => {
+    try {
+      await api.upsertShape({ ...shape, ...patch });
+      if (okMsg) toast(okMsg, "success");
+      await onChanged();
+    } catch (e: any) { toast(e.message, "error"); }
+  };
+
+  return (
+    <motion.aside
+      initial={{ x: 440 }} animate={{ x: 0 }} exit={{ x: 440 }}
+      transition={{ type: "spring", damping: 30, stiffness: 300 }}
+      style={{ width: sheet.width }}
+      className="fixed right-0 top-0 z-40 flex h-full max-w-[94vw] flex-col border-l border-neutral-200/70 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+      aria-label={title}
+    >
+      <ResizeHandle onDown={sheet.startResize} />
+      <div className="scroll-thin overflow-y-auto px-4 py-4">
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="text-[16px] font-semibold tracking-tight">{title}</h2>
+          <button type="button" aria-label="Close details" className="cursor-pointer rounded-md p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={onClose}>
+            <Xmark className="size-4" />
+          </button>
+        </div>
+
+        <SectionTitle>Text</SectionTitle>
+        <textarea
+          aria-label={`${title} text`}
+          className="w-full rounded-lg border border-neutral-200 px-2.5 py-2 text-[13px] dark:border-neutral-700 dark:bg-neutral-800"
+          rows={shape.kind === "text" ? 2 : 4}
+          value={text}
+          placeholder={shape.kind === "note" ? "Write a note..." : shape.kind === "text" ? "Label text" : "Optional caption"}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => { if (text !== (shape.text ?? "")) void save({ text }, "Text saved"); }}
+        />
+
+        {shape.kind !== "text" ? (
+          <>
+            <SectionTitle>Color</SectionTitle>
+            <div className="flex flex-wrap gap-1.5">
+              {colors.map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  aria-label={`Color ${c}`}
+                  title={c}
+                  className={`size-7 cursor-pointer rounded-full border ${(shape.color || colors[0]) === c ? "ring-2 ring-neutral-900 ring-offset-1 dark:ring-neutral-100" : "border-neutral-300 dark:border-neutral-600"}`}
+                  style={{ background: c }}
+                  onClick={() => void save({ color: c }, "Color updated")}
+                />
+              ))}
+            </div>
+            <SectionTitle>Size</SectionTitle>
+            <div className="flex items-end gap-2">
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-neutral-500">Width</span>
+                <input type="number" min={60} className="w-24 rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={w} onChange={(e) => setW(parseInt(e.target.value, 10) || 60)} onBlur={() => { if (w !== (shape.width ?? 180)) void save({ width: w }, "Size updated"); }} aria-label="Shape width" />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-[12px] text-neutral-500">Height</span>
+                <input type="number" min={40} className="w-24 rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={h} onChange={(e) => setH(parseInt(e.target.value, 10) || 40)} onBlur={() => { if (h !== (shape.height ?? 110)) void save({ height: h }, "Size updated"); }} aria-label="Shape height" />
+              </label>
+            </div>
+          </>
+        ) : null}
+
+        <div className="mt-6 border-t border-neutral-100 pt-3 dark:border-neutral-800">
+          <Button size="sm" variant="tertiary" className="rounded-full text-red-600" onPress={() => setConfirmReq({
+            title: `Delete this ${shape.kind}?`,
+            message: "The annotation will be permanently removed from the canvas.",
+            confirmLabel: "Delete",
+            run: async () => {
+              try {
+                await api.deleteShape(shape.id);
+                toast("Shape deleted", "success");
+                onClose();
+                await onChanged();
+              } catch (e: any) { toast(e.message, "error"); }
+            },
+          })}>
+            <TrashBin className="size-4" /> Delete
+          </Button>
+        </div>
+      </div>
+      <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
+    </motion.aside>
+  );
+}
 
 function SelectionPanel({ uids, onChanged }: { uids: string[]; onChanged: () => Promise<void> }) {
   const ws = useStore((s) => s.workspace);

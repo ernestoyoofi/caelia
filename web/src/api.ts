@@ -88,6 +88,12 @@ export const api = {
   baseImages: () => req<any[]>("/api/base-images"),
   deleteBaseImage: (name: string) => req(`/api/base-images/${encodeURIComponent(name)}`, { method: "DELETE" }),
   storage: () => req<any>("/api/storage"),
+  wgEndpoint: () => req<any>("/api/wg/endpoint"),
+  wgSaveEndpoint: (endpoint: string) => req<any>("/api/wg/endpoint", { method: "POST", body: JSON.stringify({ endpoint }) }),
+  wgClients: () => req<any[]>("/api/wg/clients"),
+  wgCreateClient: (name: string, endpoint?: string) =>
+    req<any>("/api/wg/clients", { method: "POST", body: JSON.stringify({ name, endpoint }) }),
+  wgDeleteClient: (name: string) => req(`/api/wg/clients/${encodeURIComponent(name)}`, { method: "DELETE" }),
   job: (id: string) => req<any>(`/api/jobs/${id}`),
   events: (limit = 100) => req<any[]>(`/api/events?limit=${limit}`),
 };

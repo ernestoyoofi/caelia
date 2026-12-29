@@ -183,6 +183,11 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/base-images", s.withAuthAny(s.handleUploadBaseImage))
 	mux.HandleFunc("DELETE /api/base-images/{name}", s.withAuthAny(s.handleDeleteBaseImage))
 	mux.HandleFunc("GET /api/storage", s.withAuthAny(s.handleStorage))
+	mux.HandleFunc("GET /api/wg/endpoint", s.withAuthAny(s.handleWGEndpoint))
+	mux.HandleFunc("POST /api/wg/endpoint", s.withAuthAny(s.handleWGSetEndpoint))
+	mux.HandleFunc("GET /api/wg/clients", s.withAuthAny(s.handleWGClients))
+	mux.HandleFunc("POST /api/wg/clients", s.withAuthAny(s.handleWGCreateClient))
+	mux.HandleFunc("DELETE /api/wg/clients/{name}", s.withAuthAny(s.handleWGDeleteClient))
 	mux.HandleFunc("GET /api/jobs/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
 		j, err := s.Store.Job(r.PathValue("id"))
 		if err != nil {
@@ -523,6 +528,8 @@ type createNodeReq struct {
 	PortCount      int             `json:"port_count,omitempty"` // custom nodes: generated ports
 	PortKind       string          `json:"port_kind,omitempty"`  // ethernet|sfp|sfp+|combo
 	SecureBoot     bool            `json:"secure_boot,omitempty"`
+	Subnet         string          `json:"subnet,omitempty"`
+	AuthKey        string          `json:"auth_key,omitempty"`
 	Ports          []store.PortDef `json:"ports,omitempty"` // custom nodes only
 	Position       *store.Position `json:"position,omitempty"`
 	Wizard         *wizard.Config  `json:"wizard,omitempty"`
@@ -544,6 +551,18 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isCustom := prof.Type == "custom"
+	if prof.Subtype == "cloud" || prof.Subtype == "expose" {
+		if existing := s.findSegmentNode(prof.Subtype); existing != nil {
+			writeErr(w, 409, fmt.Sprintf("only one %s node is allowed per workspace (already have %s)", prof.Subtype, existing.Name))
+			return
+		}
+	}
+	if req.Subnet != "" {
+		if _, _, err := net.ParseCIDR(req.Subnet); err != nil {
+			writeErr(w, 400, "subnet must be a CIDR like 10.0.0.0/22")
+			return
+		}
+	}
 	if err := qemu.ValidateCustomOpts(req.CustomQemuOpts, isCustom); err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -573,7 +592,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		UID: uid, Type: prof.Type, Subtype: prof.Subtype, Profile: prof.ID, ProfileVersion: "builtin-1",
 		Image: prof.Image, Firmware: prof.Firmware, Machine: prof.Machine, NICModel: prof.NICModel,
 		CPU: prof.CPU, RAMMB: prof.RAMMB, Locked: prof.Locked, CustomQemuOpts: req.CustomQemuOpts,
-		MACPrefix: macPrefix, SecureBoot: req.SecureBoot,
+		MACPrefix: macPrefix, SecureBoot: req.SecureBoot, Subnet: req.Subnet,
 		DesiredPower: "off", ObservedState: "created", Power: "on", BootPriority: "disk",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -664,6 +683,10 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.CreateNode(n); err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	if prof.Subtype == "tailnet" && strings.TrimSpace(req.AuthKey) != "" {
+		_ = s.Store.SetMeta("tailnet_key:"+uid, strings.TrimSpace(req.AuthKey))
+		go s.applyTailscale(context.Background(), n)
 	}
 	if req.Wizard != nil && prof.Type == "compute" {
 		outDir := filepath.Join(s.DataDir, "nodes", uid, "configdrive-src")
@@ -1076,10 +1099,18 @@ func (s *Server) Power(uid, action string, manual bool) error {
 
 func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool) error {
 	if store.IsPassive(n) {
+		if store.IsSegmentNode(n) {
+			if err := s.applySegment(ctx, n); err != nil {
+				n.ObservedState = "error"
+				_ = s.Store.SaveNode(n)
+				s.Emit("node_error", n.UID, n.Name+": "+err.Error())
+				return err
+			}
+		}
 		n.Power = "on"
 		n.ObservedState = "running"
 		_ = s.Store.SaveNode(n)
-		s.Emit("node_running", n.UID, n.Name+" (pasif) aktif")
+		s.Emit("node_running", n.UID, n.Name+" (passive) on")
 		return nil
 	}
 	if store.IsBridgeSwitch(n) {
@@ -1176,6 +1207,9 @@ func (s *Server) stopNodeLocked(ctx context.Context, n *store.Node, force bool) 
 		s.mu.Unlock()
 	}()
 	if store.IsPassive(n) {
+		if store.IsSegmentNode(n) {
+			s.teardownSegment(ctx, n)
+		}
 		n.Power = "off"
 		n.ObservedState = "stopped"
 		_ = s.Store.SaveNode(n)
@@ -1332,6 +1366,13 @@ func (s *Server) bridgeForLink(ctx context.Context, l store.Link, thisUID, thisP
 		otherUID = l.Source.NodeID
 	}
 	other, err := s.Store.GetNode(otherUID)
+	if err == nil && store.IsSegmentNode(other) {
+		br := segBridgeName(other.UID)
+		if err := network.EnsureBridge(ctx, br); err != nil {
+			return "", err
+		}
+		return br, nil
+	}
 	if err == nil && store.IsBridgeSwitch(other) {
 		br := network.BridgeNameForLink(shortUID(otherUID))
 		if err := network.EnsureBridge(ctx, br); err != nil {
