@@ -193,7 +193,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	if req.Media.RxDbm == 0 && req.Media.TxDbm != 0 {
 		req.Media.RxDbm = req.Media.TxDbm - req.Media.LossDb
 	}
-	l := store.Link{ID: "l-" + uuid.Must(uuid.NewV7()).String()[:8], Name: req.Name, Source: req.Source, Target: req.Target, Media: req.Media, Color: req.Color, State: "down"}
+	l := store.Link{ID: "l-" + shortHash(uuid.Must(uuid.NewV7()).String()), Name: req.Name, Source: req.Source, Target: req.Target, Media: req.Media, Color: req.Color, State: "down"}
 	if err := s.Store.SaveLink(&l); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -382,7 +382,7 @@ func (s *Server) handleGroupRack(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	id := "rack-" + uuid.Must(uuid.NewV7()).String()[:8]
+	id := "rack-" + shortHash(uuid.Must(uuid.NewV7()).String())
 	name := raw.Name
 	if name == "" {
 		name = "Rack"
@@ -513,7 +513,7 @@ func (s *Server) handleUpsertShape(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if sh.ID == "" {
-		sh.ID = "shape-" + uuid.Must(uuid.NewV7()).String()[:8]
+		sh.ID = "shape-" + shortHash(uuid.Must(uuid.NewV7()).String())
 	}
 	_ = s.Store.SaveShape(&sh)
 	s.Emit("shape_updated", "", "shape "+sh.Kind+" updated")
@@ -555,7 +555,7 @@ func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setExportActive(true)
 	// job record
-	jobID := "job-" + uuid.Must(uuid.NewV7()).String()[:8]
+	jobID := "job-" + shortHash(uuid.Must(uuid.NewV7()).String())
 	job := store.Job{ID: jobID, Kind: "export", Status: "running", CreatedAt: time.Now().UTC().Format(time.RFC3339)}
 	_ = s.Store.SaveJob(&job)
 	go s.runExport(jobID, req)

@@ -568,10 +568,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid := uuid.Must(uuid.NewV7()).String()
-	short := uid
-	if len(short) > 8 {
-		short = short[:8]
-	}
+	short := shortHash(uid)
 	n := &store.Node{
 		UID: uid, Type: prof.Type, Subtype: prof.Subtype, Profile: prof.ID, ProfileVersion: "builtin-1",
 		Image: prof.Image, Firmware: prof.Firmware, Machine: prof.Machine, NICModel: prof.NICModel,
@@ -831,11 +828,17 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "uid": uid})
 }
 
+// shortHash derives a stable 8-hex-char tag from a full identifier string.
+// Never derive tags from UUIDv7 prefixes: those encode the timestamp, so
+// nodes/links created in the same millisecond would collide.
+func shortHash(s string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(s))
+	return fmt.Sprintf("%08x", h.Sum32())
+}
+
 func shortUID(uid string) string {
-	if len(uid) > 8 {
-		return uid[:8]
-	}
-	return uid
+	return shortHash(uid)
 }
 
 func (s *Server) handleDuplicateNode(w http.ResponseWriter, r *http.Request) {
@@ -1635,7 +1638,14 @@ func nodeEffectivelyOn(n *store.Node) bool {
 	if store.IsPassive(n) {
 		return n.Power != "off"
 	}
-	return n.ObservedState == "running" || n.ObservedState == "paused"
+	// "starting" counts as connected for carrier purposes: tearing the
+	// tap down while a peer boots makes the managed switch's netifd skip
+	// enslaving that port into its bridge for the whole session.
+	switch n.ObservedState {
+	case "running", "paused", "starting", "provisioning":
+		return true
+	}
+	return false
 }
 
 func (s *Server) syncFlapper(l store.Link) {

@@ -6,6 +6,7 @@ package network
 
 import (
 	"context"
+	"hash/fnv"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -163,8 +164,7 @@ func Flapper(iface string, interval time.Duration, done <-chan struct{}, onToggl
 // BridgeNameForLink is the deterministic host bridge for a PtP cable /
 // unmanaged-switch segment.
 func BridgeNameForLink(id string) string {
-	if len(id) > 10 {
-		id = id[:10]
-	}
-	return "br-" + id
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
+	return fmt.Sprintf("br-%08x", h.Sum32())
 }
