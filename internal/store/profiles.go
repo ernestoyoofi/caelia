@@ -129,21 +129,21 @@ var MediaProfiles = map[string]MediaProfileInfo{
 }
 
 var Profiles = []Profile{
-	{ID: "mikrotik-rb951ui-5ac2nd", Label: "RB951Ui-2HnD (5 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "chr.qcow2", CPU: 1, RAMMB: 256, Locked: true,
+	{ID: "mikrotik-rb951ui-5ac2nd", Label: "RB951Ui-2HnD (5 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "e1000", Image: "chr.qcow2", CPU: 1, RAMMB: 256, Locked: true,
 		Ports: []PortDef{eth100(1), eth100(2), eth100(3), eth100(4), eth100(5)}},
-	{ID: "mikrotik-ccr1009-style", Label: "CCR1009-style (4 port, 1 combo + SFP+)", Type: "router", Firmware: "bios", Machine: "q35", NICModel: "virtio-net-pci", Image: "chr.qcow2", CPU: 2, RAMMB: 1024, Locked: true,
+	{ID: "mikrotik-ccr1009-style", Label: "CCR1009-style (4 port, 1 combo + SFP+)", Type: "router", Firmware: "bios", Machine: "q35", NICModel: "e1000", Image: "chr.qcow2", CPU: 2, RAMMB: 1024, Locked: true,
 		Ports: []PortDef{
 			{Label: "combo1", Kind: "combo", GuestIface: "ether1", Slot: "onboard", SpeedMbps: 1000},
 			{Label: "sfp1", Kind: "sfp+", GuestIface: "ether2", Slot: "onboard", SpeedMbps: 10000},
 			eth(3), eth(4),
 		}},
-	{ID: "router-chr-generic", Label: "CHR Generic (4 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "chr.qcow2", CPU: 1, RAMMB: 512, Locked: true,
+	{ID: "router-chr-generic", Label: "CHR Generic (4 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "e1000", Image: "chr.qcow2", CPU: 1, RAMMB: 512, Locked: true,
 		Ports: []PortDef{eth(1), eth(2), eth(3), eth(4)}},
 	{ID: "router-openwrt", Label: "OpenWrt Router (4 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "openwrt.qcow2", CPU: 1, RAMMB: 256, Locked: true,
 		Ports: []PortDef{eth(1), eth(2), eth(3), eth(4)}},
 	{ID: "router-frr", Label: "FRR Router (4 port)", Type: "router", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "alpine-virt.qcow2", CPU: 1, RAMMB: 512, Locked: true,
 		Ports: []PortDef{eth(1), eth(2), eth(3), eth(4)}},
-	{ID: "switch-managed-openwrt", Label: "Managed Switch (OpenWrt, 5 port)", Type: "switch", Subtype: "managed", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "openwrt.qcow2", CPU: 1, RAMMB: 256, Locked: true,
+	{ID: "switch-managed-openwrt", Label: "Managed Switch (OpenWrt, 5 port)", Type: "switch", Subtype: "managed", Firmware: "bios", Machine: "pc", NICModel: "virtio-net-pci", Image: "openwrt-switch.qcow2", CPU: 1, RAMMB: 256, Locked: true,
 		Ports: []PortDef{
 			{Label: "port1", Kind: "ethernet", GuestIface: "eth0", Slot: "onboard"},
 			{Label: "port2", Kind: "ethernet", GuestIface: "eth1", Slot: "onboard"},

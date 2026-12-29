@@ -359,6 +359,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, c *auth.Cl
 // workspacePayload is the single source for both the REST workspace
 // response and the initial WebSocket snapshot (must include profiles/host,
 // otherwise realtime snapshots would strip them in the UI).
+func mustLinks(s *Server) []store.Link {
+	ls, _ := s.Store.Links()
+	return ls
+}
+
 func (s *Server) workspacePayload() map[string]any {
 	name := s.Store.Meta("workspace_name")
 	if name == "" {
@@ -461,21 +466,33 @@ func hostCapacity() (cpus int, ramMB int) {
 	return cpus, ramMB
 }
 
+// validateResources enforces sane minimums only. Requests above host
+// capacity are allowed to be created; the start path clamps them to the
+// host with a warning (see clampResources).
 func validateResources(cpu, ramMB int) error {
-	hc, hr := hostCapacity()
 	if cpu < 1 {
 		return fmt.Errorf("cpu must be at least 1")
-	}
-	if hc > 0 && cpu > hc {
-		return fmt.Errorf("cpu %d exceeds this host capacity (%d vCPU max)", cpu, hc)
 	}
 	if ramMB < 128 {
 		return fmt.Errorf("ram_mb must be at least 128")
 	}
-	if hr > 0 && ramMB > hr {
-		return fmt.Errorf("ram_mb %d exceeds this host capacity (%d MB max)", ramMB, hr)
-	}
 	return nil
+}
+
+// clampResources adjusts requested CPU/RAM down to host capacity for this
+// start and reports whether anything was clamped.
+func clampResources(cpu, ramMB int) (effCPU, effRAM int, clamped bool) {
+	hc, hr := hostCapacity()
+	effCPU, effRAM = cpu, ramMB
+	if hc > 0 && effCPU > hc {
+		effCPU = hc
+		clamped = true
+	}
+	if hr > 0 && effRAM > hr {
+		effRAM = hr
+		clamped = true
+	}
+	return effCPU, effRAM, clamped
 }
 
 var macPrefixRe = regexp.MustCompile(`^([0-9A-F]{2}:){2}[0-9A-F]{2}$`)
@@ -641,9 +658,11 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 			n.MediaProfile = "sfp-1g"
 		}
 	}
-	if err := validateResources(n.CPU, n.RAMMB); err != nil {
-		writeErr(w, 400, err.Error())
-		return
+	if store.IsVM(n) {
+		if err := validateResources(n.CPU, n.RAMMB); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if err := s.Store.CreateNode(n); err != nil {
 		writeErr(w, 500, err.Error())
@@ -1105,6 +1124,14 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	if _, err := os.Stat(iso); err == nil {
 		configDrive = iso
 	}
+	effCPU, effRAM, clamped := clampResources(n.CPU, n.RAMMB)
+	if clamped {
+		hc, hr := hostCapacity()
+		s.Emit("spec_adjusted", n.UID, fmt.Sprintf("%s: requested %d vCPU / %d MB exceeds host capacity (%d vCPU / %d MB); starting with clamped specs", n.Name, n.CPU, n.RAMMB, hc, hr))
+	}
+	effNode := *n
+	effNode.CPU = effCPU
+	effNode.RAMMB = effRAM
 	opts := qemu.StartOptions{ConfigDrive: configDrive, ExtraDisks: s.mountedExtraDisks(n)}
 	if s.Runner.NetMode == "socket" {
 		opts.NetdevOverride = s.socketNetdevPlan(n)
@@ -1119,7 +1146,7 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 		}
 		opts.ISOPath = isoPath
 	}
-	if err := s.Runner.Start(ctx, n, opts); err != nil {
+	if err := s.Runner.Start(ctx, &effNode, opts); err != nil {
 		n.ObservedState = "error"
 		_ = s.Store.SaveNode(n)
 		s.Emit("node_error", n.UID, n.Name+": "+err.Error())
@@ -1245,6 +1272,7 @@ func (s *Server) ensureNetworking(ctx context.Context, n *store.Node) error {
 		if err := network.EnsureTap(ctx, p.HostIf); err != nil {
 			return err
 		}
+		network.DisableOffloads(ctx, p.HostIf)
 		l, linked := linkByPort[p.PortID]
 		if !linked {
 			// No cable: the guest NIC must report no carrier (no "R").

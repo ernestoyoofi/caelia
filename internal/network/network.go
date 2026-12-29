@@ -31,23 +31,43 @@ func runTC(ctx context.Context, args ...string) error {
 	return nil
 }
 
+func linkExists(ctx context.Context, name string) bool {
+	return exec.CommandContext(ctx, "ip", "link", "show", "dev", name).Run() == nil
+}
+
 func EnsureTap(ctx context.Context, name string) error {
-	if err := run(ctx, "tuntap", "add", "dev", name, "mode", "tap"); err != nil {
-		// already exists -> fine
-		if !strings.Contains(err.Error(), "File exists") {
-			return err
+	if !linkExists(ctx, name) {
+		if err := run(ctx, "tuntap", "add", "dev", name, "mode", "tap"); err != nil {
+			// A racing create or a tap inherited from a previous run is fine
+			// as long as the device exists afterwards.
+			if !linkExists(ctx, name) {
+				return err
+			}
 		}
 	}
 	return run(ctx, "link", "set", name, "up")
 }
 
 func EnsureBridge(ctx context.Context, name string) error {
-	if err := run(ctx, "link", "add", "name", name, "type", "bridge"); err != nil {
-		if !strings.Contains(err.Error(), "File exists") {
-			return err
+	if !linkExists(ctx, name) {
+		if err := run(ctx, "link", "add", "name", name, "type", "bridge"); err != nil {
+			if !linkExists(ctx, name) {
+				return err
+			}
 		}
 	}
 	return run(ctx, "link", "set", name, "up")
+}
+
+// DisableOffloads turns off GRO/TSO/GSO on a tap interface. Virtual
+// bridges plus offloaded segmentation have a history of dropping or
+// corrupting frames with some guests (notably RouterOS CHR), which shows
+// up as links that pass carrier but time out on ping.
+func DisableOffloads(ctx context.Context, iface string) {
+	if iface == "" {
+		return
+	}
+	_ = exec.CommandContext(ctx, "ethtool", "-K", iface, "gro", "off", "tso", "off", "gso", "off").Run()
 }
 
 func BridgeAdd(ctx context.Context, bridge, dev string) error {

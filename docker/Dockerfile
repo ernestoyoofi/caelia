@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /caelia ./cmd/caelia
 # ---------- Runtime base ----------
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      qemu-system-x86 qemu-utils iproute2 wireguard-tools \
+      qemu-system-x86 qemu-utils iproute2 ethtool wireguard-tools \
       nftables iputils-ping xorriso ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=go-build /caelia /usr/local/bin/caelia

@@ -68,7 +68,7 @@ function PortHandles({ node, connected }: { node: CaeliaNode; connected: Record<
   return (
     <>
       {(node.ports ?? []).map((p, i) => {
-        const top = `${26 + (i * 56) / Math.max(1, node.ports.length)}%`;
+        const top = `${18 + (i * 64) / Math.max(1, (node.ports?.length ?? 1) - 1 || 1)}%`;
         const cls = `handle-dot ${portHandleClass(p.kind)} ${connected[p.port_id] ? "connected" : ""}`;
         return (
           <span key={p.port_id}>

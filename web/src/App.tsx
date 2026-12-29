@@ -632,6 +632,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         elementsSelectable
         zoomOnScroll
         panOnDrag
+        connectionRadius={10}
         onSelectionChange={handleSelectionChange}
         onNodeClick={handleNodeClick}
         onEdgeClick={handleEdgeClick}

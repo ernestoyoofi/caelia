@@ -62,9 +62,14 @@ func (s *Server) validateLinkEnds(req linkReq) (src, dst *store.Node, err error)
 	}
 	links, _ := s.Store.Links()
 	for _, l := range links {
-		if (l.Source.NodeID == req.Source.NodeID && l.Source.PortID == req.Source.PortID) ||
-			(l.Target.NodeID == req.Target.NodeID && l.Target.PortID == req.Target.PortID) {
-			return nil, nil, fmt.Errorf("port already used by link %s", l.ID)
+		// Symmetric check: a physical port has ONE cable regardless of which
+		// side it was the source/target of when that cable was created.
+		ends := [][2]string{{l.Source.NodeID, l.Source.PortID}, {l.Target.NodeID, l.Target.PortID}}
+		for _, e := range ends {
+			if (e[0] == req.Source.NodeID && e[1] == req.Source.PortID) ||
+				(e[0] == req.Target.NodeID && e[1] == req.Target.PortID) {
+				return nil, nil, fmt.Errorf("port %s on node %s is already used by link %s", e[1], e[0], l.ID)
+			}
 		}
 		if comboConflict(src, req.Source) || comboConflict(dst, req.Target) {
 			return nil, nil, fmt.Errorf("combo port already uses its other side (mutual exclusion)")
@@ -285,6 +290,17 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 		} else if err := validateCabling(srcN, *sp, dstN, *dp, cur.Media); err != nil {
 			writeErr(w, 400, err.Error())
 			return
+		}
+		for _, other := range mustLinks(s) {
+			if other.ID == cur.ID {
+				continue
+			}
+			for _, e := range [][2]string{{other.Source.NodeID, other.Source.PortID}, {other.Target.NodeID, other.Target.PortID}} {
+				if (e[0] == cur.Source.NodeID && e[1] == cur.Source.PortID) || (e[0] == cur.Target.NodeID && e[1] == cur.Target.PortID) {
+					writeErr(w, 400, "endpoint port already used by link "+other.ID)
+					return
+				}
+			}
 		}
 	}
 	if err := s.Store.SaveLink(cur); err != nil {

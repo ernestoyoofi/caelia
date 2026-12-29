@@ -200,6 +200,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const open = useStore((s) => s.createOpen);
   const setOpen = useStore((s) => s.setCreateOpen);
   const profiles = useStore((s) => s.workspace?.profiles ?? EMPTY_PROFILES);
+  const wsHost = useStore((s) => s.workspace?.host);
   const toast = useStore((s) => s.toast);
   const [step, setStep] = useState(0);
   const [direction, setDirection] = useState(1);
@@ -570,6 +571,11 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                           <SumRow k="Hardware" v={summaryProfile ? summaryProfile.label : isCustom ? "Custom Node" : "-"} />
                           {summaryProfile ? <SumRow k="Ports" v={summaryProfile.ports.map((p) => p.ui_label).join(", ") || "none (manual)"} /> : null}
                           {summaryProfile?.locked ? <SumRow k="Hardware lock" v="Locked to this profile. To change ports, create a new node." /> : null}
+                      {summaryProfile && wsHost && (summaryProfile.cpu > (wsHost.cpu_count || 0) || summaryProfile.ram_mb > (wsHost.ram_mb || 0)) ? (
+                        <p className="rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                          This profile exceeds the host capacity ({wsHost.cpu_count} vCPU / {wsHost.ram_mb ? Math.round(wsHost.ram_mb) : "?"} MB). The node can be created, but at start it will be adjusted down to fit the host.
+                        </p>
+                      ) : null}
                         </div>
                         {summaryProfile ? (
                           <div className="mt-3 space-y-1 text-[13px]">
