@@ -44,7 +44,7 @@ type Node struct {
 	BootPriority   string   `json:"boot_priority,omitempty"` // disk|cd|network|menu
 	MACPrefix      string   `json:"mac_prefix,omitempty"`
 	SecureBoot     bool     `json:"secure_boot,omitempty"`
-	Subnet         string   `json:"subnet,omitempty"` // cloud/expose/tailnet segment CIDR
+	Subnet         string   `json:"subnet,omitempty"` // cloud/expose/tailnet INTERFACE address (gateway IP/prefix), e.g. 10.0.0.1/30
 	UnmountedDisks []string `json:"unmounted_disks,omitempty"` // disk filenames currently not attached
 	Firmware       string   `json:"firmware"` // bios|uefi
 	Machine        string   `json:"machine"`  // pc|q35

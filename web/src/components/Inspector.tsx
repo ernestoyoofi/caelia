@@ -163,6 +163,13 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const shape = selectedShapeId ? ws?.shapes.find((s) => s.id === selectedShapeId) : undefined;
 
   const isVM = !!node && node.type !== "passive" && !(node.type === "switch" && node.subtype === "unmanaged");
+  const isSegment = !!node && (node.subtype === "cloud" || node.subtype === "expose" || node.subtype === "tailnet");
+  const [tailnetStatus, setTailnetStatus] = useState<any>(null);
+  useEffect(() => {
+    if (node?.subtype === "tailnet") {
+      api.tailnetStatus().then((s) => setTailnetStatus(s)).catch(() => setTailnetStatus(null));
+    }
+  }, [node?.uid, node?.subtype]);
   const on = !!node && (node.observed_state === "running" || (node.type === "passive" && node.power !== "off"));
   const deleteBlocked = on || (!!node && (node.observed_state === "paused" || node.observed_state === "starting"));
   const tel = node ? telemetry[node.uid] : undefined;
@@ -295,16 +302,46 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
             <KV k="Type" v={`${node.type}${node.subtype ? " / " + node.subtype : ""}`} />
             <KV k="Profile" v={node.profile} />
             {(node.subtype === "cloud" || node.subtype === "expose" || node.subtype === "tailnet") ? (
-              <KV k="Segment subnet" v={node.subnet || (node.subtype === "cloud" ? "10.0.0.0/22" : node.subtype === "expose" ? "10.0.6.0/24" : "10.0.7.0/24")} />
+              <div className="flex items-center justify-between gap-2 rounded-lg bg-neutral-50 px-3 py-1.5 dark:bg-neutral-800/60">
+                <span className="text-neutral-500">Interface IP</span>
+                <input
+                  aria-label="Interface IP"
+                  className="mono w-32 rounded-md border border-neutral-200 bg-white px-2 py-1 text-[12px] dark:border-neutral-700 dark:bg-neutral-900"
+                  defaultValue={node.subnet || (node.subtype === "cloud" ? "10.0.0.1/22" : node.subtype === "expose" ? "10.0.6.1/24" : "10.0.7.1/24")}
+                  key={node.uid + (node.subnet ?? "")}
+                  onBlur={(e) => {
+                    const v = e.target.value.trim();
+                    const cur = node.subnet || (node.subtype === "cloud" ? "10.0.0.1/22" : node.subtype === "expose" ? "10.0.6.1/24" : "10.0.7.1/24");
+                    if (v && v !== cur) {
+                      setConfirmReq({
+                        title: "Change interface IP?",
+                        message: `The ${node.subtype} segment gateway of ${node.name} changes to ${v}. Attached VMs must use an address in that prefix with this IP as gateway.`,
+                        confirmLabel: "Change IP",
+                        danger: false,
+                        run: async () => { await act(() => api.patchNode(node.uid, { subnet: v }), "Interface IP updated"); },
+                      });
+                    }
+                  }}
+                />
+              </div>
             ) : null}
             <KV k="Firmware / machine" v={`${node.firmware} · ${node.machine}`} />
             {isVM ? <KV k="CPU / RAM" v={`${node.cpu} vCPU · ${node.ram_mb} MB${node.locked ? " (from template)" : ""}`} /> : <KV k="Resources" v="Passive device, 0 MB RAM" />}
             <KV k="Networking" v={ws?.host?.networking_mode === "socket" ? "socket/multicast (fallback, slower)" : "tap (native)"} />
+            {node.subtype === "tailnet" ? (
+              <>
+                <KV k="Tailscale IP" v={tailnetStatus?.logged_in ? (tailnetStatus.ip ?? "-") : "not connected"} />
+                <KV k="Tailnet host" v={tailnetStatus?.hostname ?? "-"} />
+                <KV k="Account" v={tailnetStatus?.account ?? "-"} />
+              </>
+            ) : null}
             <KV k="Desired state" v={node.desired_power} />
             <KV k="Auto-restart attempts" v={String(node.restart_attempts)} />
             {node.pid ? <KV k="QEMU PID" v={String(node.pid)} /> : null}
           </div>
 
+          {!isSegment ? (
+            <>
           <SectionTitle>Base image</SectionTitle>
           <Select
             className="w-full"
@@ -537,6 +574,11 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
               </Select>
             </>
           ) : null}
+
+            </>
+          ) : (
+            <p className="mt-2 text-[12px] leading-relaxed text-neutral-400">Segment node: no base image or disks. Configure its interface IP above and cable VMs into its ports.</p>
+          )}
 
           <SectionTitle>Ports &amp; cabling</SectionTitle>
           {pending && pending.fromUid !== node.uid ? (

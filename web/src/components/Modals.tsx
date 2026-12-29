@@ -240,6 +240,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const [ciModes, setCiModes] = useState<Record<string, string>>({});
   const [subnetInput, setSubnetInput] = useState("");
   const [authKeyInput, setAuthKeyInput] = useState("");
+  const [tailnetStatus, setTailnetStatus] = useState<any>(null);
   const baseImages = useBaseImages(open);
 
   const resetSummary = () => {
@@ -251,6 +252,7 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
 
   useEffect(() => {
     if (open) {
+      api.tailnetStatus().then((s) => setTailnetStatus(s)).catch(() => setTailnetStatus(null));
       setStep(0);
       setCategory("compute");
       setProfileId("");
@@ -435,7 +437,10 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     <p className="mb-1 text-[15px] font-medium">Which do you want to create?</p>
                     <p className="mb-3 text-[12px] text-neutral-400">Pick one. You can go back at any time.</p>
                     <div className="space-y-2">
-                      {CATEGORIES.map(({ id, title, desc, Icon }) => (
+                      {CATEGORIES.filter(({ id }) =>
+                        !(id === "cloud" && wsNodes?.some((n) => n.subtype === "cloud")) &&
+                        !(id === "expose" && wsNodes?.some((n) => n.subtype === "expose")),
+                      ).map(({ id, title, desc, Icon }) => (
                         <button key={id} type="button" onClick={() => pickCategory(id)} className="block w-full cursor-pointer text-left">
                           <Card variant={category === id ? "secondary" : "default"} className="w-full shadow-none border border-neutral-200 transition hover:border-neutral-400 dark:border-neutral-700">
                             <div className="flex items-center gap-3.5">
@@ -468,8 +473,8 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                     </p>
                     <div className="space-y-2">
                       <label className="block">
-                        <span className="mb-1 block text-[12px] text-neutral-500">Segment subnet (CIDR)</span>
-                        <input className={`${inputCls} mono`} value={subnetInput} onChange={(e) => setSubnetInput(e.target.value)} placeholder={category === "cloud" ? "10.0.0.0/22" : category === "expose" ? "10.0.6.0/24" : "10.0.7.0/24"} aria-label="Segment subnet" />
+                        <span className="mb-1 block text-[12px] text-neutral-500">Interface IP / gateway (address/prefix)</span>
+                        <input className={`${inputCls} mono`} value={subnetInput} onChange={(e) => setSubnetInput(e.target.value)} placeholder={category === "cloud" ? "10.0.0.1/22" : category === "expose" ? "10.0.6.1/24" : "10.0.7.1/24"} aria-label="Interface IP" />
                       </label>
                       {category === "tailnet" ? (
                         <label className="block">
@@ -668,12 +673,32 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                             <span className="mb-1 block text-[12px] text-neutral-500">Node name (optional)</span>
                             <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Auto: <Profile> - Node<N>" />
                           </label>
-                          <BaseImageSelect
-                            value={image}
-                            onChange={setImage}
-                            defaultLabel={summaryProfile?.image ? `Template default (${summaryProfile.image})` : "None (no image)"}
-                            images={baseImages}
-                          />
+                          {(category === "cloud" || category === "expose" || category === "tailnet") ? (
+                            <div className="space-y-1 text-[13px]">
+                              <SumRow k="Segment interface" v={subnetInput || (category === "cloud" ? "10.0.0.1/22" : category === "expose" ? "10.0.6.1/24" : "10.0.7.1/24")} />
+                              <SumRow k="Ports" v={`${summaryProfile?.ports?.length ?? 0} segment ports`} />
+                              {category === "cloud" ? <SumRow k="NAT" v="Masquerade to host internet" /> : null}
+                              {category === "expose" ? <SumRow k="WireGuard" v="UDP 4571 · clients in Config" /> : null}
+                              {category === "tailnet" ? (
+                                tailnetStatus?.logged_in ? (
+                                  <>
+                                    <SumRow k="Tailnet IP" v={tailnetStatus.ip ?? "-"} />
+                                    <SumRow k="Tailnet host" v={tailnetStatus.hostname ?? "-"} />
+                                    <SumRow k="Account" v={tailnetStatus.account ?? "-"} />
+                                  </>
+                                ) : (
+                                  <SumRow k="Tailscale" v={tailnetStatus?.installed ? "Not logged in (auth key will be used at creation)" : "Not installed on host"} />
+                                )
+                              ) : null}
+                            </div>
+                          ) : (
+                            <BaseImageSelect
+                              value={image}
+                              onChange={setImage}
+                              defaultLabel={summaryProfile?.image ? `Template default (${summaryProfile.image})` : "None (no image)"}
+                              images={baseImages}
+                            />
+                          )}
                           <label className="block">
                             <span className="mb-1 block text-[12px] text-neutral-500">Extra QEMU options (optional{isCustom ? ", free" : ", ethernet managed by Caelia"})</span>
                             <textarea className={`${inputCls} mono`} rows={2} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="-cpu host" />

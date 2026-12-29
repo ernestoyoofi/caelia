@@ -186,6 +186,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("GET /api/wg/endpoint", s.withAuthAny(s.handleWGEndpoint))
 	mux.HandleFunc("POST /api/wg/endpoint", s.withAuthAny(s.handleWGSetEndpoint))
 	mux.HandleFunc("GET /api/wg/clients", s.withAuthAny(s.handleWGClients))
+	mux.HandleFunc("GET /api/tailnet/status", s.withAuthAny(s.handleTailnetStatus))
 	mux.HandleFunc("POST /api/wg/clients", s.withAuthAny(s.handleWGCreateClient))
 	mux.HandleFunc("DELETE /api/wg/clients/{name}", s.withAuthAny(s.handleWGDeleteClient))
 	mux.HandleFunc("GET /api/jobs/{id}", s.withAuthAny(func(w http.ResponseWriter, r *http.Request) {
@@ -474,6 +475,24 @@ func hostCapacity() (cpus int, ramMB int) {
 // validateResources enforces sane minimums only. Requests above host
 // capacity are allowed to be created; the start path clamps them to the
 // host with a warning (see clampResources).
+// normalizeInterfaceCIDR stores segment addresses in interface form: an
+// entered network address (10.0.0.0/30) becomes its first host (10.0.0.1/30).
+func normalizeInterfaceCIDR(s string) (string, error) {
+	ip, ipnet, err := net.ParseCIDR(strings.TrimSpace(s))
+	if err != nil {
+		return "", err
+	}
+	if ip.Equal(ipnet.IP) {
+		gw := make(net.IP, len(ipnet.IP))
+		copy(gw, ipnet.IP)
+		gw[len(gw)-1]++
+		ones, _ := ipnet.Mask.Size()
+		return fmt.Sprintf("%s/%d", gw.String(), ones), nil
+	}
+	ones, _ := ipnet.Mask.Size()
+	return fmt.Sprintf("%s/%d", ip.String(), ones), nil
+}
+
 func validateResources(cpu, ramMB int) error {
 	if cpu < 1 {
 		return fmt.Errorf("cpu must be at least 1")
@@ -558,10 +577,12 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Subnet != "" {
-		if _, _, err := net.ParseCIDR(req.Subnet); err != nil {
-			writeErr(w, 400, "subnet must be a CIDR like 10.0.0.0/22")
+		normalized, err := normalizeInterfaceCIDR(req.Subnet)
+		if err != nil {
+			writeErr(w, 400, "interface IP must look like 10.0.0.1/30 (address/prefix)")
 			return
 		}
+		req.Subnet = normalized
 	}
 	if err := qemu.ValidateCustomOpts(req.CustomQemuOpts, isCustom); err != nil {
 		writeErr(w, 400, err.Error())
@@ -722,6 +743,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		BootPriority   *string          `json:"boot_priority,omitempty"`
 		UnmountedDisks *[]string        `json:"unmounted_disks,omitempty"`
 		MACPrefix      *string          `json:"mac_prefix,omitempty"`
+		Subnet         *string          `json:"subnet,omitempty"`
 		SecureBoot     *bool            `json:"secure_boot,omitempty"`
 		RackID         *string          `json:"rack_id,omitempty"`
 	}
@@ -793,6 +815,18 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	if req.SecureBoot != nil {
 		n.SecureBoot = *req.SecureBoot
 	}
+	subnetChanged := false
+	if req.Subnet != nil {
+		normalized, err := normalizeInterfaceCIDR(*req.Subnet)
+		if err != nil {
+			writeErr(w, 400, "interface IP must look like 10.0.0.1/30 (address/prefix)")
+			return
+		}
+		if normalized != n.Subnet {
+			n.Subnet = normalized
+			subnetChanged = true
+		}
+	}
 	if req.Power != nil && store.IsPassive(n) {
 		n.Power = *req.Power
 		s.Emit("passive_power", uid, fmt.Sprintf("%s power %s", n.Name, n.Power))
@@ -801,11 +835,15 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil && req.UnmountedDisks == nil && req.MACPrefix == nil && req.SecureBoot == nil
+	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil && req.UnmountedDisks == nil && req.MACPrefix == nil && req.SecureBoot == nil && req.Subnet == nil
 	if onlyPosition {
 		s.Emit("node_moved", uid, n.Name+" moved")
 	} else {
-		s.Emit("node_updated", uid, n.Name+" edited")
+		if subnetChanged && store.IsSegmentNode(n) && n.ObservedState == "running" {
+		go func() { _ = s.applySegment(r.Context(), n) }()
+		s.Emit("segment_updated", uid, n.Name+": interface IP changed to "+n.Subnet)
+	}
+	s.Emit("node_updated", uid, n.Name+" edited")
 	}
 	writeJSON(w, 200, n)
 }
@@ -1367,11 +1405,7 @@ func (s *Server) bridgeForLink(ctx context.Context, l store.Link, thisUID, thisP
 	}
 	other, err := s.Store.GetNode(otherUID)
 	if err == nil && store.IsSegmentNode(other) {
-		br := segBridgeName(other.UID)
-		if err := network.EnsureBridge(ctx, br); err != nil {
-			return "", err
-		}
-		return br, nil
+		return s.ensureSegmentBridge(ctx, other)
 	}
 	if err == nil && store.IsBridgeSwitch(other) {
 		br := network.BridgeNameForLink(shortUID(otherUID))

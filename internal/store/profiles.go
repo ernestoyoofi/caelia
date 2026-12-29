@@ -1,6 +1,9 @@
 package store
 
-import "fmt"
+import (
+	"fmt"
+	"net"
+)
 
 // Profile is a hardware template snapshot. A node copies these values at
 // creation time; later template edits never mutate existing nodes.
@@ -235,20 +238,43 @@ func IsSegmentNode(n *Node) bool {
 	return n.Subtype == "cloud" || n.Subtype == "expose" || n.Subtype == "tailnet"
 }
 
-// SegmentSubnet returns the node's segment CIDR or its subtype default.
-func (n *Node) SegmentSubnet() string {
+// InterfaceCIDR returns the host gateway address on this segment node as
+// an interface CIDR ("10.0.0.1/22"), i.e. exactly what gets assigned to
+// the segment bridge. Subnet is stored in this interface form.
+func (n *Node) InterfaceCIDR() string {
 	if n.Subnet != "" {
 		return n.Subnet
 	}
 	switch n.Subtype {
 	case "cloud":
-		return "10.0.0.0/22"
+		return "10.0.0.1/22"
 	case "expose":
-		return "10.0.6.0/24"
+		return "10.0.6.1/24"
 	case "tailnet":
-		return "10.0.7.0/24"
+		return "10.0.7.1/24"
 	}
 	return ""
+}
+
+// SegmentSubnet returns the network CIDR containing the interface address
+// (used for WireGuard AllowedIPs and Tailscale route advertisement).
+func (n *Node) SegmentSubnet() string {
+	if n.Subnet == "" {
+		switch n.Subtype {
+		case "cloud":
+			return "10.0.0.0/22"
+		case "expose":
+			return "10.0.6.0/24"
+		case "tailnet":
+			return "10.0.7.0/24"
+		}
+		return ""
+	}
+	_, ipnet, err := net.ParseCIDR(n.Subnet)
+	if err != nil {
+		return n.Subnet
+	}
+	return ipnet.String()
 }
 
 func IsBridgeSwitch(n *Node) bool {

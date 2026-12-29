@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -27,30 +28,17 @@ func segBridgeName(uid string) string {
 	return "brseg-" + shortHash(uid)
 }
 
-// gatewayOf returns the first usable host address implied by a CIDR
-// (network address + 1) and its prefix length.
-func gatewayOf(cidr string) (string, int, error) {
-	_, ipnet, err := net.ParseCIDR(cidr)
-	if err != nil {
-		return "", 0, err
-	}
-	ones, _ := ipnet.Mask.Size()
-	gw := make(net.IP, len(ipnet.IP))
-	copy(gw, ipnet.IP)
-	gw[len(gw)-1]++
-	return gw.String(), ones, nil
-}
-
 func (s *Server) ensureSegmentBridge(ctx context.Context, n *store.Node) (string, error) {
 	br := segBridgeName(n.UID)
 	if err := network.EnsureBridge(ctx, br); err != nil {
 		return "", err
 	}
-	gw, ones, err := gatewayOf(n.SegmentSubnet())
-	if err != nil {
-		return br, fmt.Errorf("invalid segment subnet %q: %w", n.SegmentSubnet(), err)
+	// The configured value is an INTERFACE address (gateway IP/prefix),
+	// assigned verbatim to the segment bridge.
+	addr := n.InterfaceCIDR()
+	if _, _, err := net.ParseCIDR(addr); err != nil {
+		return br, fmt.Errorf("invalid segment interface IP %q: %w", addr, err)
 	}
-	addr := fmt.Sprintf("%s/%d", gw, ones)
 	// Best effort: the address may already be assigned.
 	_ = exec.CommandContext(ctx, "ip", "addr", "add", addr, "dev", br).Run()
 	_ = exec.CommandContext(ctx, "ip", "link", "set", br, "up").Run()
@@ -80,6 +68,7 @@ func (s *Server) applySegment(ctx context.Context, n *store.Node) error {
 	}
 	switch n.Subtype {
 	case "cloud":
+		s.nftDeleteTable("inet caelia_cloud")
 		script := fmt.Sprintf(`
 table inet caelia_cloud {
   chain postrouting {
@@ -95,6 +84,7 @@ table inet caelia_cloud {
 			s.Emit("segment_warn", n.UID, n.Name+": NAT rules could not be applied ("+err.Error()+"); VMs reach only the local segment")
 		}
 	case "expose":
+		s.nftDeleteTable("inet caelia_expose")
 		s.applyWireGuard(ctx, n)
 		_ = s.nftApply(fmt.Sprintf(`
 table inet caelia_expose {
@@ -104,6 +94,7 @@ table inet caelia_expose {
 }
 `))
 	case "tailnet":
+		s.nftDeleteTable("inet caelia_tailnet")
 		s.applyTailscale(ctx, n)
 		_ = s.nftApply(`
 table inet caelia_tailnet {
@@ -382,3 +373,53 @@ func (s *Server) applyTailscale(ctx context.Context, n *store.Node) {
 	s.Emit("segment_ready", n.UID, n.Name+": tailscale up, advertising "+n.SegmentSubnet()+" (approve the route in the Tailscale admin console if prompted)")
 }
 
+
+// handleTailnetStatus reports the host's Tailscale state (installed,
+// logged in, node IP, hostname, and account) for the Tailnet UI.
+func (s *Server) handleTailnetStatus(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"installed": false, "logged_in": false}
+	path, err := exec.LookPath("tailscale")
+	if err != nil {
+		writeJSON(w, 200, out)
+		return
+	}
+	out["installed"] = true
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	raw, err := exec.CommandContext(ctx, path, "status", "--json").Output()
+	if err != nil {
+		writeJSON(w, 200, out)
+		return
+	}
+	var st struct {
+		BackendState string `json:"BackendState"`
+		Self         struct {
+			HostName     string   `json:"HostName"`
+			DNSName      string   `json:"DNSName"`
+			TailscaleIPs []string `json:"TailscaleIPs"`
+			User         struct {
+				LoginName    string `json:"LoginName"`
+				DisplayName  string `json:"DisplayName"`
+			} `json:"User"`
+		} `json:"Self"`
+	}
+	if json.Unmarshal(raw, &st) != nil {
+		writeJSON(w, 200, out)
+		return
+	}
+	out["logged_in"] = st.BackendState == "Running"
+	if len(st.Self.TailscaleIPs) > 0 {
+		out["ip"] = st.Self.TailscaleIPs[0]
+	}
+	if st.Self.HostName != "" {
+		out["hostname"] = st.Self.HostName
+	}
+	acct := st.Self.User.LoginName
+	if acct == "" {
+		acct = st.Self.User.DisplayName
+	}
+	if acct != "" {
+		out["account"] = acct
+	}
+	writeJSON(w, 200, out)
+}

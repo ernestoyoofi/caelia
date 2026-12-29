@@ -94,6 +94,7 @@ export const api = {
   wgCreateClient: (name: string, endpoint?: string) =>
     req<any>("/api/wg/clients", { method: "POST", body: JSON.stringify({ name, endpoint }) }),
   wgDeleteClient: (name: string) => req(`/api/wg/clients/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  tailnetStatus: () => req<any>("/api/tailnet/status"),
   job: (id: string) => req<any>(`/api/jobs/${id}`),
   events: (limit = 100) => req<any[]>(`/api/events?limit=${limit}`),
 };
