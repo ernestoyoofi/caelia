@@ -135,7 +135,14 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const ws = (await api.workspace()) as Workspace;
+      const raw = (await api.workspace()) as Workspace;
+      const ws: Workspace = {
+        ...raw,
+        nodes: (raw.nodes ?? []).map((n) => ({ ...n, ports: n.ports ?? [] })),
+        links: raw.links ?? [],
+        racks: raw.racks ?? [],
+        shapes: raw.shapes ?? [],
+      };
       setWorkspace(ws);
     } catch (e: any) {
       setError(e.message ?? String(e));
@@ -195,6 +202,10 @@ export default function App() {
             const prev = useStore.getState().workspace;
             setWorkspace({
               ...msg.workspace,
+              nodes: (msg.workspace.nodes ?? []).map((n: any) => ({ ...n, ports: n.ports ?? [] })),
+              links: msg.workspace.links ?? prev?.links ?? [],
+              racks: msg.workspace.racks ?? prev?.racks ?? [],
+              shapes: msg.workspace.shapes ?? prev?.shapes ?? [],
               profiles: msg.workspace.profiles ?? prev?.profiles ?? [],
               host: msg.workspace.host ?? prev?.host,
             });
@@ -449,7 +460,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     }
     for (const n of ws?.nodes ?? []) {
       const conn: Record<string, boolean> = {};
-      for (const p of n.ports) conn[p.port_id] = !!connected[`${n.uid}:${p.port_id}`];
+      for (const p of n.ports ?? []) conn[p.port_id] = !!connected[`${n.uid}:${p.port_id}`];
       const dp = dragPos[n.uid];
       nodeList.push({
         id: n.uid,

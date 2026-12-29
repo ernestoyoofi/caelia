@@ -222,11 +222,22 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
   const [wizDnsSrv, setWizDnsSrv] = useState("");
   const [wizAddr, setWizAddr] = useState("");
   const [wizMode, setWizMode] = useState("static");
+  const [macPrefix, setMacPrefix] = useState("");
+  const [portCount, setPortCount] = useState("0");
+  const [portKind, setPortKind] = useState("ethernet");
+  const [secureBoot, setSecureBoot] = useState(false);
+  const [ciEnabled, setCiEnabled] = useState(false);
+  const [ciUser, setCiUser] = useState("");
+  const [ciPass, setCiPass] = useState("");
+  const [ciDnsInt, setCiDnsInt] = useState("");
+  const [ciDnsSrv, setCiDnsSrv] = useState("");
+  const [ciIps, setCiIps] = useState<Record<string, string>>({});
+  const [ciModes, setCiModes] = useState<Record<string, string>>({});
   const baseImages = useBaseImages(open);
 
   const resetSummary = () => {
     setName(""); setImage(""); setCustomOpts(""); setMachine(""); setFirmware("");
-    setPowerOn(false); setUseWizard(false);
+    setMacPrefix(""); setPortCount("0"); setPortKind("ethernet"); setSecureBoot(false); setCiEnabled(false); setCiUser(""); setCiPass(""); setCiDnsInt(""); setCiDnsSrv(""); setCiIps({}); setCiModes({}); setPowerOn(false); setUseWizard(false);
     setWizUser(""); setWizPass(""); setWizDnsInt(""); setWizDnsSrv(""); setWizAddr(""); setWizMode("static");
     setConfirmReset(false);
   };
@@ -267,6 +278,17 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
     setStep(1);
   };
 
+  const previewPorts: { port_id: string; ui_label: string; guest_iface: string }[] = (() => {
+    if (!isCustom) return (profile?.ports ?? []).map((p, i) => ({ port_id: `p${i}`, ui_label: p.ui_label, guest_iface: p.guest_iface }));
+    if (customMode === "template") return (template?.ports ?? []).map((p, i) => ({ port_id: `p${i}`, ui_label: p.ui_label, guest_iface: p.guest_iface }));
+    const count = parseInt(portCount, 10) || 0;
+    return Array.from({ length: count }, (_, i) => ({
+      port_id: `p${i}`,
+      ui_label: portKind === "ethernet" ? `ethernet ${i + 1}` : portKind === "combo" ? `combo${i + 1}` : `sfp${i + 1}`,
+      guest_iface: portKind === "ethernet" ? `eth${i}` : `ether${i + 1}`,
+    }));
+  })();
+
   const submit = async () => {
     setBusy(true);
     try {
@@ -290,6 +312,12 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
       if (machine && machine !== summaryProfile?.machine) body.machine = machine;
       if (firmware && firmware !== summaryProfile?.firmware) body.firmware = firmware;
       if (name) body.name = name;
+      if (macPrefix.trim()) body.mac_prefix = macPrefix.trim();
+      if (isCustom && (parseInt(portCount, 10) || 0) > 0 && customMode !== "template") {
+        body.port_count = parseInt(portCount, 10) || 0;
+        body.port_kind = portKind;
+      }
+      if (effectiveFirmware === "uefi") body.secure_boot = secureBoot;
       if (category === "compute" && !isCustom && useWizard) {
         body.wizard = {
           username: wizUser,
@@ -301,6 +329,15 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
       }
       const created = await api.createNode(body);
       toast("Node created", "success");
+      if (ciEnabled && created?.uid) {
+        try {
+          await api.saveCloudInit(created.uid, {
+            username: ciUser, password: ciPass, dns_internal: ciDnsInt, dns_server: ciDnsSrv,
+            ports: previewPorts.map((p) => ({ port_id: p.port_id, address: ciIps[p.port_id] ?? "", mode: ciModes[p.port_id] || "dhcp" })),
+          });
+          toast("Cloud-init drive attached", "success");
+        } catch (e: any) { toast(`Cloud-init failed: ${e.message}`, "error"); }
+      }
       setOpen(false);
       if (powerOn && created?.uid) {
         try { await api.power(created.uid, "start"); } catch (e: any) { toast(`Power on failed: ${e.message}`, "error"); }
@@ -476,6 +513,28 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                                         <ListBox.ItemIndicator />
                                       </ListBox.Item>
                                     ))}
+                    <div className="mt-3 grid grid-cols-2 gap-2 rounded-2xl bg-neutral-50 p-3 dark:bg-neutral-800/60">
+                      <label className="block">
+                        <span className="mb-1 block text-[12px] text-neutral-500">MAC prefix (optional)</span>
+                        <input className={`${inputCls} mono`} value={macPrefix} onChange={(e) => setMacPrefix(e.target.value)} placeholder="52:54:00" aria-label="MAC prefix" />
+                      </label>
+                      <label className="block">
+                        <span className="mb-1 block text-[12px] text-neutral-500">Port count</span>
+                        <input className={inputCls} type="number" min={0} max={16} value={portCount} onChange={(e) => setPortCount(e.target.value)} aria-label="Port count" />
+                      </label>
+                      <div className="col-span-2">
+                        <Label className="mb-1 block text-[12px] text-neutral-500">Port type (for generated ports)</Label>
+                        <Select className="w-full" aria-label="Port type" value={portKind} onChange={(v) => setPortKind(String(v ?? "ethernet"))}>
+                          <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                          <Select.Popover><ListBox>
+                            <ListBox.Item id="ethernet" textValue="Ethernet (copper)">Ethernet (copper)<ListBox.ItemIndicator /></ListBox.Item>
+                            <ListBox.Item id="sfp" textValue="SFP (fiber 1G)">SFP (fiber 1G)<ListBox.ItemIndicator /></ListBox.Item>
+                            <ListBox.Item id="sfp+" textValue="SFP+ (fiber 10G)">SFP+ (fiber 10G)<ListBox.ItemIndicator /></ListBox.Item>
+                            <ListBox.Item id="combo" textValue="Combo (copper/SFP)">Combo (copper/SFP)<ListBox.ItemIndicator /></ListBox.Item>
+                          </ListBox></Select.Popover>
+                        </Select>
+                      </div>
+                    </div>
                                   </ListBox>
                                 </Select.Popover>
                               </Select>
@@ -569,6 +628,49 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
                             <span className="mb-1 block text-[12px] text-neutral-500">Extra QEMU options (optional{isCustom ? ", free" : ", ethernet managed by Caelia"})</span>
                             <textarea className={`${inputCls} mono`} rows={2} value={customOpts} onChange={(e) => setCustomOpts(e.target.value)} placeholder="-cpu host" />
                           </label>
+                          {effectiveFirmware === "uefi" ? (
+                            <Checkbox isSelected={secureBoot} onChange={setSecureBoot}>
+                              <Checkbox.Content>
+                                <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
+                                Secure Boot (OVMF secboot firmware)
+                              </Checkbox.Content>
+                            </Checkbox>
+                          ) : null}
+                          {!(category === "switch" && !isCustom && profile?.subtype === "unmanaged") && !(profile?.type === "passive") ? (
+                            <div>
+                              <Checkbox isSelected={ciEnabled} onChange={setCiEnabled}>
+                                <Checkbox.Content>
+                                  <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>
+                                  Attach cloud-init drive
+                                </Checkbox.Content>
+                              </Checkbox>
+                              {ciEnabled ? (
+                                <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="mt-2 space-y-2 overflow-hidden">
+                                  <div className="grid grid-cols-2 gap-2">
+                                    <input className={inputCls} value={ciUser} onChange={(e) => setCiUser(e.target.value)} placeholder="Username" aria-label="Cloud-init username" />
+                                    <input className={inputCls} type="password" value={ciPass} onChange={(e) => setCiPass(e.target.value)} placeholder="Password" aria-label="Cloud-init password" />
+                                    <input className={inputCls} value={ciDnsInt} onChange={(e) => setCiDnsInt(e.target.value)} placeholder="Internal DNS (lab.local)" aria-label="Cloud-init internal DNS" />
+                                    <input className={inputCls} value={ciDnsSrv} onChange={(e) => setCiDnsSrv(e.target.value)} placeholder="DNS server (1.1.1.1)" aria-label="Cloud-init DNS server" />
+                                  </div>
+                                  {previewPorts.map((p) => (
+                                    <div key={p.port_id} className="rounded-lg bg-white/70 px-3 py-2 dark:bg-neutral-900/50">
+                                      <p className="text-[11px] text-neutral-500"><span className="font-semibold text-neutral-700 dark:text-neutral-200">{p.ui_label}</span>{" "}<span className="mono">{p.guest_iface}</span></p>
+                                      <div className="mt-1.5 flex gap-2">
+                                        <input className="min-w-0 flex-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-[12px] dark:border-neutral-700 dark:bg-neutral-800" value={ciIps[p.port_id] ?? ""} onChange={(e) => setCiIps((m) => ({ ...m, [p.port_id]: e.target.value }))} placeholder="192.168.1.1/24" aria-label={`IP for ${p.ui_label}`} />
+                                        <Select className="w-[110px] shrink-0" aria-label={`Mode for ${p.ui_label}`} value={ciModes[p.port_id] || "dhcp"} onChange={(v) => setCiModes((m) => ({ ...m, [p.port_id]: String(v ?? "dhcp") }))}>
+                                          <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                                          <Select.Popover><ListBox>
+                                            <ListBox.Item id="dhcp" textValue="DHCP">DHCP<ListBox.ItemIndicator /></ListBox.Item>
+                                            <ListBox.Item id="static" textValue="Static">Static<ListBox.ItemIndicator /></ListBox.Item>
+                                          </ListBox></Select.Popover>
+                                        </Select>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </motion.div>
+                              ) : null}
+                            </div>
+                          ) : null}
                           <Checkbox isSelected={powerOn} onChange={setPowerOn}>
                             <Checkbox.Content>
                               <Checkbox.Control><Checkbox.Indicator /></Checkbox.Control>

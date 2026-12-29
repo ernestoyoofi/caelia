@@ -67,7 +67,7 @@ export function portHandleClass(kind: string): string {
 function PortHandles({ node, connected }: { node: CaeliaNode; connected: Record<string, boolean> }) {
   return (
     <>
-      {node.ports.map((p, i) => {
+      {(node.ports ?? []).map((p, i) => {
         const top = `${26 + (i * 56) / Math.max(1, node.ports.length)}%`;
         const cls = `handle-dot ${portHandleClass(p.kind)} ${connected[p.port_id] ? "connected" : ""}`;
         return (
@@ -88,7 +88,7 @@ export const VMNode = memo(({ data, selected }: NodeProps) => {
   const toast = useStore((s) => s.toast);
   const setWorkspace = useStore((s) => s.setWorkspace);
   const isOn = node.observed_state === "running";
-  const linkedCount = node.ports.filter((p) => connected[p.port_id]).length;
+  const linkedCount = (node.ports ?? []).filter((p) => connected[p.port_id]).length;
 
   const act = async (action: string) => {
     try {
@@ -128,7 +128,7 @@ export const VMNode = memo(({ data, selected }: NodeProps) => {
       <div className="px-3 pb-1">
         <Row k="Profile" v={node.profile} />
         <Row k="CPU / RAM" v={`${node.cpu} · ${node.ram_mb} MB`} />
-        <Row k="Ports" v={`${node.ports.length} (${linkedCount} connected)`} />
+        <Row k="Ports" v={`${(node.ports ?? []).length} (${linkedCount} connected)`} />
         {telemetry && isOn ? (
           <Row k="RAM used" v={`${telemetry.ram_mb} MB${telemetry.guest_agent ? " · qga" : ""}`} />
         ) : null}
@@ -170,7 +170,7 @@ export const PassiveNode = memo(({ data, selected }: NodeProps) => {
       <div className="px-3 pb-1">
         <Row k="Media" v={node.media_profile ?? "-"} />
         <Row k="Rx" v={node.rx_dbm ? `${node.rx_dbm} dBm` : "-"} />
-        <Row k="Ports" v={`${node.ports.length} (${node.ports.filter((p) => connected[p.port_id]).length} connected)`} />
+        <Row k="Ports" v={`${node.ports.length} (${(node.ports ?? []).filter((p) => connected[p.port_id]).length} connected)`} />
       </div>
       <div className="flex items-center justify-between px-3 pb-2.5 pt-1">
         <Chip size="sm" variant="soft" style={{ background: "rgba(127,127,127,.14)" }}>

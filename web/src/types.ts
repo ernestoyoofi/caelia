@@ -22,6 +22,8 @@ export interface CaeliaNode {
   profile_version?: string;
   image?: string;
   boot_priority?: string;
+  mac_prefix?: string;
+  secure_boot?: boolean;
   unmounted_disks?: string[];
   firmware: string;
   machine: string;

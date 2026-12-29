@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -406,14 +407,23 @@ func randomMAC() string {
 	return fmt.Sprintf("52:54:00:%02x:%02x:%02x", b[0], b[1], b[2])
 }
 
-func (s *Server) freshMAC() string {
+func (s *Server) freshMAC() string { return s.freshMACPrefix("") }
+
+func (s *Server) freshMACPrefix(prefix string) string {
 	for i := 0; i < 100; i++ {
 		m := randomMAC()
+		if prefix != "" {
+			m = prefix + m[8:]
+		}
 		if !s.Store.MACInUse(m) {
 			return m
 		}
 	}
-	return randomMAC()
+	m := randomMAC()
+	if prefix != "" {
+		m = prefix + m[8:]
+	}
+	return m
 }
 
 func (s *Server) nextNodeName(profileLabel string) string {
@@ -468,6 +478,21 @@ func validateResources(cpu, ramMB int) error {
 	return nil
 }
 
+var macPrefixRe = regexp.MustCompile(`^([0-9A-F]{2}:){2}[0-9A-F]{2}$`)
+
+func generatedPortDef(kind string, i int) store.PortDef {
+	switch kind {
+	case "sfp":
+		return store.PortDef{Label: fmt.Sprintf("sfp%d", i+1), Kind: "sfp", GuestIface: fmt.Sprintf("ether%d", i+1), Slot: "onboard", SpeedMbps: 1000}
+	case "sfp+":
+		return store.PortDef{Label: fmt.Sprintf("sfp%d", i+1), Kind: "sfp+", GuestIface: fmt.Sprintf("ether%d", i+1), Slot: "onboard", SpeedMbps: 10000}
+	case "combo":
+		return store.PortDef{Label: fmt.Sprintf("combo%d", i+1), Kind: "combo", GuestIface: fmt.Sprintf("ether%d", i+1), Slot: "onboard", SpeedMbps: 1000}
+	default:
+		return store.PortDef{Label: fmt.Sprintf("ethernet %d", i+1), Kind: "ethernet", GuestIface: fmt.Sprintf("eth%d", i), Slot: "onboard", SpeedMbps: 1000}
+	}
+}
+
 type createNodeReq struct {
 	Profile        string          `json:"profile"`
 	Name           string          `json:"name,omitempty"`
@@ -477,6 +502,10 @@ type createNodeReq struct {
 	CPU            int             `json:"cpu,omitempty"`
 	RAMMB          int             `json:"ram_mb,omitempty"`
 	CustomQemuOpts string          `json:"custom_qemu_opts,omitempty"`
+	MACPrefix      string          `json:"mac_prefix,omitempty"`
+	PortCount      int             `json:"port_count,omitempty"` // custom nodes: generated ports
+	PortKind       string          `json:"port_kind,omitempty"`  // ethernet|sfp|sfp+|combo
+	SecureBoot     bool            `json:"secure_boot,omitempty"`
 	Ports          []store.PortDef `json:"ports,omitempty"` // custom nodes only
 	Position       *store.Position `json:"position,omitempty"`
 	Wizard         *wizard.Config  `json:"wizard,omitempty"`
@@ -502,6 +531,25 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	macPrefix := strings.ToUpper(strings.TrimSpace(req.MACPrefix))
+	if macPrefix != "" && !macPrefixRe.MatchString(macPrefix) {
+		writeErr(w, 400, "mac_prefix must look like 52:54:00 (three hex octets)")
+		return
+	}
+	if req.PortCount < 0 || req.PortCount > 16 {
+		writeErr(w, 400, "port_count must be between 0 and 16")
+		return
+	}
+	portKind := req.PortKind
+	if portKind == "" {
+		portKind = "ethernet"
+	}
+	switch portKind {
+	case "ethernet", "sfp", "sfp+", "combo":
+	default:
+		writeErr(w, 400, "port_kind must be ethernet, sfp, sfp+, or combo")
+		return
+	}
 	uid := uuid.Must(uuid.NewV7()).String()
 	short := uid
 	if len(short) > 8 {
@@ -511,6 +559,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		UID: uid, Type: prof.Type, Subtype: prof.Subtype, Profile: prof.ID, ProfileVersion: "builtin-1",
 		Image: prof.Image, Firmware: prof.Firmware, Machine: prof.Machine, NICModel: prof.NICModel,
 		CPU: prof.CPU, RAMMB: prof.RAMMB, Locked: prof.Locked, CustomQemuOpts: req.CustomQemuOpts,
+		MACPrefix: macPrefix, SecureBoot: req.SecureBoot,
 		DesiredPower: "off", ObservedState: "created", Power: "on", BootPriority: "disk",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -561,6 +610,11 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	if isCustom && len(req.Ports) > 0 {
 		defs = req.Ports
 	}
+	if isCustom && len(defs) == 0 && req.PortCount > 0 {
+		for i := 0; i < req.PortCount; i++ {
+			defs = append(defs, generatedPortDef(portKind, i))
+		}
+	}
 	slotIdx := map[string]int{}
 	for i, d := range defs {
 		slot := d.Slot
@@ -572,7 +626,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		mac := ""
 		hostIf := ""
 		if store.IsVM(n) {
-			mac = s.freshMAC()
+			mac = s.freshMACPrefix(macPrefix)
 			hostIf = fmt.Sprintf("tap-%s-p%d", short, i)
 		}
 		n.Ports = append(n.Ports, store.Port{
@@ -628,6 +682,8 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		MediaProfile   *string          `json:"media_profile,omitempty"`
 		BootPriority   *string          `json:"boot_priority,omitempty"`
 		UnmountedDisks *[]string        `json:"unmounted_disks,omitempty"`
+		MACPrefix      *string          `json:"mac_prefix,omitempty"`
+		SecureBoot     *bool            `json:"secure_boot,omitempty"`
 		RackID         *string          `json:"rack_id,omitempty"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -687,6 +743,17 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 	if req.UnmountedDisks != nil {
 		n.UnmountedDisks = *req.UnmountedDisks
 	}
+	if req.MACPrefix != nil {
+		mp := strings.ToUpper(strings.TrimSpace(*req.MACPrefix))
+		if mp != "" && !macPrefixRe.MatchString(mp) {
+			writeErr(w, 400, "mac_prefix must look like 52:54:00 (three hex octets)")
+			return
+		}
+		n.MACPrefix = mp
+	}
+	if req.SecureBoot != nil {
+		n.SecureBoot = *req.SecureBoot
+	}
 	if req.Power != nil && store.IsPassive(n) {
 		n.Power = *req.Power
 		s.Emit("passive_power", uid, fmt.Sprintf("%s power %s", n.Name, n.Power))
@@ -695,7 +762,7 @@ func (s *Server) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil && req.UnmountedDisks == nil
+	onlyPosition := req.Name == nil && req.Image == nil && req.CPU == nil && req.RAMMB == nil && req.CustomQemuOpts == nil && req.Power == nil && req.MediaProfile == nil && req.RackID == nil && req.BootPriority == nil && req.UnmountedDisks == nil && req.MACPrefix == nil && req.SecureBoot == nil
 	if onlyPosition {
 		s.Emit("node_moved", uid, n.Name+" moved")
 	} else {
@@ -859,7 +926,7 @@ func (s *Server) handleAddPort(w http.ResponseWriter, r *http.Request) {
 	}
 	np := store.Port{
 		PortID: fmt.Sprintf("p%d", idx), Label: label, Kind: "ethernet", GuestIface: guest,
-		PCIAddr: fmt.Sprintf("0x%x", store.PCIBase(req.Slot)+countSlot), MAC: s.freshMAC(),
+		PCIAddr: fmt.Sprintf("0x%x", store.PCIBase(req.Slot)+countSlot), MAC: s.freshMACPrefix(n.MACPrefix),
 		HostIf: fmt.Sprintf("tap-%s-p%d", shortUID(uid), idx), Slot: req.Slot, SpeedMbps: 1000,
 	}
 	n.Ports = append(n.Ports, np)

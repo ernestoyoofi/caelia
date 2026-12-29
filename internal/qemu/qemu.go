@@ -190,6 +190,32 @@ func ProbeNetMode() string {
 	return "tap"
 }
 
+// uefiFiles returns the OVMF code path and the per-VM vars destination.
+// With SecureBoot it prefers the secboot firmware variants when present.
+func (r *Runner) uefiFiles(n *store.Node) (code, varsDest string) {
+	code = filepath.Join(r.BaseDir, "OVMF_CODE.fd")
+	if n.SecureBoot {
+		if _, err := os.Stat(filepath.Join(r.BaseDir, "OVMF_CODE.secboot.fd")); err == nil {
+			code = filepath.Join(r.BaseDir, "OVMF_CODE.secboot.fd")
+		}
+	}
+	varsDest = filepath.Join(r.RuntimeDir, n.UID, "OVMF_VARS.fd")
+	if n.SecureBoot {
+		varsDest = filepath.Join(r.RuntimeDir, n.UID, "OVMF_VARS.secboot.fd")
+	}
+	return code, varsDest
+}
+
+func (r *Runner) uefiVarsTemplate(n *store.Node) string {
+	if n.SecureBoot {
+		cand := filepath.Join(r.BaseDir, "OVMF_VARS.secboot.fd")
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return filepath.Join(r.BaseDir, "OVMF_VARS.fd")
+}
+
 // BuildArgs constructs the qemu-system-x86_64 command line. Ethernet area
 // (-netdev/-device for NICs, MACs, PCI slots) is owned by Caelia; user
 // custom options may not redefine it (enforced by ValidateCustomOpts).
@@ -210,9 +236,13 @@ func (r *Runner) BuildArgs(n *store.Node, configDrive string, netdevOverride map
 func (r *Runner) BuildArgsOpts(n *store.Node, opts StartOptions) ([]string, error) {
 	netdevOverride := opts.NetdevOverride
 	configDrive := opts.ConfigDrive
+	machine := n.Machine + ",accel=kvm:tcg"
+	if n.SecureBoot && n.Firmware == "uefi" {
+		machine += ",smm=on"
+	}
 	args := []string{
 		"-name", "caelia-" + n.UID,
-		"-machine", n.Machine + ",accel=kvm:tcg",
+		"-machine", machine,
 		"-cpu", cpuModel(),
 		"-m", strconv.Itoa(n.RAMMB),
 		"-smp", strconv.Itoa(max(1, n.CPU)),
@@ -220,8 +250,12 @@ func (r *Runner) BuildArgsOpts(n *store.Node, opts StartOptions) ([]string, erro
 		"-monitor", "none",
 	}
 	if n.Firmware == "uefi" {
-		args = append(args, "-drive", "if=pflash,format=raw,readonly=on,file="+filepath.Join(r.BaseDir, "OVMF_CODE.fd"))
-		args = append(args, "-drive", "if=pflash,format=raw,file="+filepath.Join(r.RuntimeDir, n.UID, "OVMF_VARS.fd"))
+		code, vars := r.uefiFiles(n)
+		args = append(args, "-drive", "if=pflash,format=raw,readonly=on,file="+code)
+		args = append(args, "-drive", "if=pflash,format=raw,file="+vars)
+		if n.SecureBoot {
+			args = append(args, "-global", "driver=cfi.pflash01,property=secure,value=on")
+		}
 	}
 	args = append(args,
 		"-drive", "file="+r.OverlayPath(n.UID)+",if=virtio,format=qcow2",
@@ -365,9 +399,10 @@ func (r *Runner) Start(ctx context.Context, n *store.Node, opts StartOptions) er
 	}
 	// UEFI vars copy (once)
 	if n.Firmware == "uefi" {
-		vars := filepath.Join(r.RuntimeDir, n.UID, "OVMF_VARS.fd")
+		_, varsDest := r.uefiFiles(n)
+		vars := varsDest
 		if _, err := os.Stat(vars); os.IsNotExist(err) {
-			src := filepath.Join(r.BaseDir, "OVMF_VARS.fd")
+			src := r.uefiVarsTemplate(n)
 			b, err := os.ReadFile(src)
 			if err != nil {
 				return fmt.Errorf("OVMF_VARS.fd not found in base-images: %w", err)

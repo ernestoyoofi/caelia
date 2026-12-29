@@ -42,6 +42,8 @@ type Node struct {
 	ProfileVersion string   `json:"profile_version,omitempty"`
 	Image          string   `json:"image,omitempty"`
 	BootPriority   string   `json:"boot_priority,omitempty"` // disk|cd|network|menu
+	MACPrefix      string   `json:"mac_prefix,omitempty"`
+	SecureBoot     bool     `json:"secure_boot,omitempty"`
 	UnmountedDisks []string `json:"unmounted_disks,omitempty"` // disk filenames currently not attached
 	Firmware       string   `json:"firmware"` // bios|uefi
 	Machine        string   `json:"machine"`  // pc|q35
@@ -227,7 +229,17 @@ func (s *Store) all(table string, out any) error {
 
 // --- nodes ---
 
+func normalizePorts(n *Node) {
+	if n.Ports == nil {
+		n.Ports = []Port{}
+	}
+	if n.UnmountedDisks == nil {
+		n.UnmountedDisks = []string{}
+	}
+}
+
 func (s *Store) CreateNode(n *Node) error {
+	normalizePorts(n)
 	var seq int
 	err := s.db.QueryRow(`SELECT COALESCE(MAX(seq),0)+1 FROM nodes`).Scan(&seq)
 	if err != nil {
@@ -264,6 +276,7 @@ func (s *Store) GetNode(uid string) (*Node, error) {
 }
 
 func (s *Store) SaveNode(n *Node) error {
+	normalizePorts(n)
 	b, err := json.Marshal(n)
 	if err != nil {
 		return err
@@ -560,6 +573,8 @@ func (s *Store) ImportDoc(doc map[string]any) error {
 	for i := range nodes {
 		seq++
 		n := nodes[i]
+		normalizePorts(&n)
+		nodes[i] = n
 		b, _ := json.Marshal(n)
 		id := n.UID
 		if _, err := tx.Exec(`INSERT INTO nodes(uid,seq,doc) VALUES(?,?,?)`, id, seq, b); err != nil {
