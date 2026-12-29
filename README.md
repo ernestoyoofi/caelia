@@ -24,9 +24,10 @@ loss, flapping) the way physical media would.
   warning) when it does not.
 - **Outside access nodes:**
   - **Cloud:** one NAT gateway node (interface IP default `10.0.0.1/22`)
-    giving every wired VM internet access through the host. VMs must use an
-    address in the same prefix and set their default gateway to the cloud
-    interface IP (for example RouterOS: `/ip route add gateway=10.0.0.1`).
+    giving every wired VM internet access through the host. The segment
+    activates automatically when a wired VM starts. VMs must use an address
+    in the same prefix and set their default gateway to the cloud interface
+    IP (for example RouterOS: `/ip route add gateway=10.0.0.1`).
   - **Exposes:** a WireGuard-powered access node (default port `4571`,
     configurable). Create clients in Config; each gets a tunnel IP in
     `10.0.5.0/24`, and the workspace expose subnet is `10.0.6.0/24`

@@ -107,6 +107,27 @@ table inet caelia_tailnet {
 	return nil
 }
 
+// activateSegment fully applies a segment (bridge interface IP plus
+// NAT / WireGuard / Tailscale) and marks the node on/running. VM attach
+// (cable or VM start) and startup reconciliation both go through here so
+// a segment is never left half-alive: local gateway answering while the
+// NAT/WG rules were never applied.
+func (s *Server) activateSegment(ctx context.Context, n *store.Node) (string, error) {
+	br := segBridgeName(n.UID)
+	if err := s.applySegment(ctx, n); err != nil {
+		return br, err
+	}
+	wasOn := n.Power == "on" && n.ObservedState == "running" && n.DesiredPower == "on"
+	n.Power = "on"
+	n.DesiredPower = "on"
+	n.ObservedState = "running"
+	_ = s.Store.SaveNode(n)
+	if !wasOn {
+		s.Emit("segment_active", n.UID, n.Name+" segment active")
+	}
+	return br, nil
+}
+
 func (s *Server) teardownSegment(ctx context.Context, n *store.Node) {
 	br := segBridgeName(n.UID)
 	switch n.Subtype {

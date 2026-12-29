@@ -1138,12 +1138,14 @@ func (s *Server) Power(uid, action string, manual bool) error {
 func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool) error {
 	if store.IsPassive(n) {
 		if store.IsSegmentNode(n) {
-			if err := s.applySegment(ctx, n); err != nil {
+			if _, err := s.activateSegment(ctx, n); err != nil {
 				n.ObservedState = "error"
 				_ = s.Store.SaveNode(n)
 				s.Emit("node_error", n.UID, n.Name+": "+err.Error())
 				return err
 			}
+			s.Emit("node_running", n.UID, n.Name+" (passive) on")
+			return nil
 		}
 		n.Power = "on"
 		n.ObservedState = "running"
@@ -1405,7 +1407,9 @@ func (s *Server) bridgeForLink(ctx context.Context, l store.Link, thisUID, thisP
 	}
 	other, err := s.Store.GetNode(otherUID)
 	if err == nil && store.IsSegmentNode(other) {
-		return s.ensureSegmentBridge(ctx, other)
+		// Attaching a VM activates the whole segment (IP + NAT/WG), not
+		// just the local bridge address.
+		return s.activateSegment(ctx, other)
 	}
 	if err == nil && store.IsBridgeSwitch(other) {
 		br := network.BridgeNameForLink(shortUID(otherUID))
@@ -1488,12 +1492,14 @@ func (s *Server) stopQMPWatch(uid string) {
 // desired-on nodes at most twice; manual Start resets the counter.
 func (s *Server) Reconcile(ctx context.Context) {
 	nodes, _ := s.Store.Nodes()
+	runningVMs := map[string]bool{}
 	for i := range nodes {
 		n := nodes[i]
 		if !store.IsVM(&n) {
 			continue
 		}
 		if pid := s.Runner.PID(n.UID); pid > 0 {
+			runningVMs[n.UID] = true
 			n.PID = pid
 			n.ObservedState = "running"
 			_ = s.Store.SaveNode(&n)
@@ -1520,6 +1526,33 @@ func (s *Server) Reconcile(ctx context.Context) {
 			lock.Unlock()
 			if err != nil {
 				s.Emit("auto_restart_failed", n.UID, fmt.Sprintf("%s automatic attempt %d failed: %v", n.Name, n.RestartAttempts, err))
+			} else {
+				runningVMs[n.UID] = true
+			}
+		}
+	}
+	// Segment nodes are not VMs and their NAT/WireGuard/Tailscale state
+	// lives in the kernel/host, which a backend restart does not replay.
+	// Re-apply every segment that is supposed to be on, and any segment a
+	// still-running VM is wired into (its NAT must survive the restart).
+	links, _ := s.Store.Links()
+	linkedToRunning := map[string]bool{}
+	for _, l := range links {
+		if runningVMs[l.Source.NodeID] {
+			linkedToRunning[l.Target.NodeID] = true
+		}
+		if runningVMs[l.Target.NodeID] {
+			linkedToRunning[l.Source.NodeID] = true
+		}
+	}
+	for i := range nodes {
+		n := nodes[i]
+		if !store.IsSegmentNode(&n) {
+			continue
+		}
+		if n.DesiredPower == "on" || n.ObservedState == "running" || linkedToRunning[n.UID] {
+			if _, err := s.activateSegment(ctx, &n); err != nil {
+				s.Emit("segment_warn", n.UID, n.Name+": segment could not be re-applied after restart ("+err.Error()+")")
 			}
 		}
 	}
