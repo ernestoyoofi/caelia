@@ -207,7 +207,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 			_ = s.ensureNetworking(ctx, nd)
 		}
 	}
-	s.Emit("link_created", src.UID, fmt.Sprintf("kabel %s:%s — %s:%s (%s)", src.Name, portLabel(src, req.Source.PortID), dst.Name, portLabel(dst, req.Target.PortID), req.Media.Profile))
+	s.Emit("link_created", src.UID, fmt.Sprintf("cable %s:%s - %s:%s (%s)", src.Name, portLabel(src, req.Source.PortID), dst.Name, portLabel(dst, req.Target.PortID), req.Media.Profile))
 	writeJSON(w, 201, l)
 }
 
@@ -643,7 +643,7 @@ func (s *Server) unfreezeAll() {
 	for _, n := range nodes {
 		if store.IsVM(&n) && n.ObservedState == "running" {
 			_ = s.Runner.Unfreeze(n.UID)
-			s.Emit("node_unfrozen", n.UID, n.Name+" dilanjutkan")
+			s.Emit("node_unfrozen", n.UID, n.Name+" resumed")
 		}
 	}
 }

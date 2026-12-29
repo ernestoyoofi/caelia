@@ -979,7 +979,7 @@ func (s *Server) handleAddPort(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	s.Emit("port_added", uid, fmt.Sprintf("%s menambah port %s (%s)", n.Name, np.Label, req.Slot))
+	s.Emit("port_added", uid, fmt.Sprintf("%s added port %s (%s)", n.Name, np.Label, req.Slot))
 	writeJSON(w, 201, np)
 }
 
@@ -1132,7 +1132,7 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 		}
 		n.ObservedState = "running"
 		_ = s.Store.SaveNode(n)
-		s.Emit("node_running", n.UID, n.Name+" bridge aktif")
+		s.Emit("node_running", n.UID, n.Name+" bridge active")
 		return nil
 	}
 	n.ObservedState = "starting"
@@ -1237,7 +1237,7 @@ func (s *Server) stopNodeLocked(ctx context.Context, n *store.Node, force bool) 
 	n.PID = 0
 	n.ObservedState = "stopped"
 	_ = s.Store.SaveNode(n)
-	s.Emit("node_stopped", n.UID, n.Name+" berhenti")
+	s.Emit("node_stopped", n.UID, n.Name+" stopped")
 	return err
 }
 
