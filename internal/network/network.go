@@ -8,6 +8,7 @@ import (
 	"context"
 	"hash/fnv"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -49,6 +50,20 @@ func EnsureTap(ctx context.Context, name string) error {
 	return run(ctx, "link", "set", name, "up")
 }
 
+// disableBridgeNetfilter turns off br_netfilter hook invocation for
+// bridged traffic. With the common host default
+// (bridge-nf-call-iptables=1), IP frames forwarded between bridge ports
+// (tap-to-tap over a cable/switch bridge) traverse iptables/conntrack and
+// are silently dropped, while ARP, broadcast, and host-local traffic keep
+// working — guest-to-guest ping times out but DHCP succeeds. Caelia
+// bridges are pure L2 segments and must not pass through the host
+// firewall. The per-bridge nf_call sysfs attribute does not reliably
+// override the global sysctl, so the global is what we set (best effort).
+func disableBridgeNetfilter() {
+	_ = os.WriteFile("/proc/sys/net/bridge/bridge-nf-call-iptables", []byte("0"), 0o644)
+	_ = os.WriteFile("/proc/sys/net/bridge/bridge-nf-call-ip6tables", []byte("0"), 0o644)
+}
+
 func EnsureBridge(ctx context.Context, name string) error {
 	if !linkExists(ctx, name) {
 		if err := run(ctx, "link", "add", "name", name, "type", "bridge"); err != nil {
@@ -57,6 +72,7 @@ func EnsureBridge(ctx context.Context, name string) error {
 			}
 		}
 	}
+	disableBridgeNetfilter()
 	return run(ctx, "link", "set", name, "up")
 }
 

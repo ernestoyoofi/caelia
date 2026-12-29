@@ -1686,8 +1686,8 @@ func portLinked(nodes []store.Node, links []store.Link, uid, pid string) bool {
 	return false
 }
 
-// applyCarrier sets the guest-visible link state of one VM port: host tap
-// up/down in tap mode, QMP set_link in socket mode. Deduped per port.
+// applyCarrier sets the guest-visible link state of one VM port via QMP
+// set_link (both modes), plus the host tap state in tap mode.
 func (s *Server) applyCarrier(n *store.Node, p store.Port, up bool) {
 	s.applyCarrierForce(n, p, up, false)
 }
@@ -1707,13 +1707,22 @@ func (s *Server) applyCarrierForce(n *store.Node, p store.Port, up bool, force b
 	// is still probing can be overwritten by the device reset that follows,
 	// so the monitor re-asserts the correct carrier state every tick.
 	_ = force
-	if s.Runner.NetMode == "socket" {
-		for i, pp := range n.Ports {
-			if pp.PortID == p.PortID {
-				_ = s.Runner.SetNICLink(n.UID, fmt.Sprintf("net%d", i), "nic"+p.PortID, up)
-				break
-			}
+	// Guest-visible carrier is QMP set_link in BOTH modes: for tap netdevs
+	// QEMU does not propagate the host tap admin state into the guest NIC,
+	// so an uncabled e1000 port kept showing link-up ("R") in RouterOS
+	// even with its host tap down. The host tap state additionally gates
+	// actual traffic in tap mode.
+	idx := -1
+	for i, pp := range n.Ports {
+		if pp.PortID == p.PortID {
+			idx = i
+			break
 		}
+	}
+	if idx >= 0 {
+		_ = s.Runner.SetNICLink(n.UID, fmt.Sprintf("net%d", idx), "nic"+p.PortID, up)
+	}
+	if s.Runner.NetMode == "socket" {
 		return
 	}
 	if p.HostIf != "" {
