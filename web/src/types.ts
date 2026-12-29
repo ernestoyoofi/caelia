@@ -60,6 +60,7 @@ export interface Media {
 
 export interface Link {
   id: string;
+  name?: string;
   source: End;
   target: End;
   media: Media;

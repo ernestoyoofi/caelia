@@ -200,6 +200,7 @@ type StartOptions struct {
 	NetdevOverride map[string]string
 	ExtraDisks     []string // additional mounted qcow2 paths (excluding boot disk)
 	ISOPath        string   // install ISO attached as CD-ROM (empty = none)
+	CloudInitPath  string   // cloud-init ISO attached as CD-ROM (empty = none)
 }
 
 func (r *Runner) BuildArgs(n *store.Node, configDrive string, netdevOverride map[string]string) ([]string, error) {
@@ -240,6 +241,9 @@ func (r *Runner) BuildArgsOpts(n *store.Node, opts StartOptions) ([]string, erro
 	}
 	if opts.ISOPath != "" {
 		args = append(args, "-drive", "file="+opts.ISOPath+",media=cdrom,readonly=on,if=ide,index=2")
+	}
+	if opts.CloudInitPath != "" {
+		args = append(args, "-drive", "file="+opts.CloudInitPath+",media=cdrom,readonly=on,if=ide,index=3")
 	}
 	bootOrder := "c"
 	switch n.BootPriority {

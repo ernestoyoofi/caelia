@@ -19,12 +19,14 @@ import (
 	"github.com/ernestoyoofi/caelia/internal/archive"
 	"github.com/ernestoyoofi/caelia/internal/network"
 	"github.com/ernestoyoofi/caelia/internal/store"
+	"github.com/ernestoyoofi/caelia/internal/wizard"
 	"github.com/ernestoyoofi/caelia/internal/validator"
 )
 
 // ---------- Links ----------
 
 type linkReq struct {
+	Name   string      `json:"name,omitempty"`
 	Source store.End   `json:"source"`
 	Target store.End   `json:"target"`
 	Media  store.Media `json:"media"`
@@ -175,6 +177,10 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	if req.Media.Profile == "" {
 		req.Media = defaultMedia()
 	}
+	// Cable speed follows the cable type; it is not user-adjustable.
+	if info, known := store.MediaProfiles[req.Media.Profile]; known {
+		req.Media.RateMbps = info.RateMbps
+	}
 	if req.Media.Sensitivity == 0 {
 		req.Media.Sensitivity = -24
 	}
@@ -182,7 +188,7 @@ func (s *Server) handleCreateLink(w http.ResponseWriter, r *http.Request) {
 	if req.Media.RxDbm == 0 && req.Media.TxDbm != 0 {
 		req.Media.RxDbm = req.Media.TxDbm - req.Media.LossDb
 	}
-	l := store.Link{ID: "l-" + uuid.Must(uuid.NewV7()).String()[:8], Source: req.Source, Target: req.Target, Media: req.Media, Color: req.Color, State: "down"}
+	l := store.Link{ID: "l-" + uuid.Must(uuid.NewV7()).String()[:8], Name: req.Name, Source: req.Source, Target: req.Target, Media: req.Media, Color: req.Color, State: "down"}
 	if err := s.Store.SaveLink(&l); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -223,6 +229,7 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Name   *string       `json:"name,omitempty"`
 		Source *store.End    `json:"source,omitempty"`
 		Target *store.End    `json:"target,omitempty"`
 		Media  *store.Media  `json:"media,omitempty"`
@@ -257,6 +264,12 @@ func (s *Server) handlePatchLink(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Color != nil {
 		cur.Color = *req.Color
+	}
+	if req.Name != nil {
+		cur.Name = *req.Name
+	}
+	if info, known := store.MediaProfiles[cur.Media.Profile]; known {
+		cur.Media.RateMbps = info.RateMbps
 	}
 	// Re-validate the resulting cabling (types, speeds, media family).
 	{
@@ -765,7 +778,7 @@ func (s *Server) handleListDisks(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			ext := strings.ToLower(filepath.Ext(e.Name()))
-			if ext != ".qcow2" && ext != ".img" && ext != ".vmdk" && ext != ".raw" {
+			if ext != ".qcow2" && ext != ".img" && ext != ".vmdk" && ext != ".raw" && ext != ".iso" {
 				continue
 			}
 			fi, err := e.Info()
@@ -784,6 +797,7 @@ func (s *Server) handleListDisks(w http.ResponseWriter, r *http.Request) {
 				"size":         fi.Size(),
 				"modified_at":  fi.ModTime().UTC().Format(time.RFC3339),
 				"is_boot_disk": e.Name() == "disk0.qcow2",
+				"is_cloud_init": e.Name() == "cloudinit.iso",
 				"mounted":      mounted,
 			}
 			if backing := qemuBackingFile(filepath.Join(dir, e.Name())); backing != "" {
@@ -840,6 +854,94 @@ func (s *Server) mountedExtraDisks(n *store.Node) []string {
 }
 
 var diskNameRe = regexp.MustCompile(`^disk[0-9]+\.qcow2$`)
+
+
+// handleSaveCloudInit generates (or regenerates) the node's cloud-init ISO
+// from the wizard-style payload: username, password, DNS, and per-interface
+// IP configuration matched by port_id against the node's own ports.
+func (s *Server) handleSaveCloudInit(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node not found")
+		return
+	}
+	var req struct {
+		Username    string `json:"username"`
+		Password    string `json:"password"`
+		DNSInternal string `json:"dns_internal"`
+		DNSServer   string `json:"dns_server"`
+		Ports       []struct {
+			PortID  string `json:"port_id"`
+			Mode    string `json:"mode"`
+			Address string `json:"address"`
+		} `json:"ports"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, 400, "invalid body")
+		return
+	}
+	byPort := map[string]struct{ Mode, Address string }{}
+	for _, pp := range req.Ports {
+		byPort[pp.PortID] = struct{ Mode, Address string }{pp.Mode, pp.Address}
+	}
+	cfg := wizard.Config{
+		Username:    req.Username,
+		Password:    req.Password,
+		DNSInternal: req.DNSInternal,
+		DNSServer:   req.DNSServer,
+	}
+	for _, p := range n.Ports {
+		pn := wizard.PortNet{PortID: p.PortID, GuestIface: p.GuestIface, MAC: p.MAC, Mode: "dhcp"}
+		if c, ok := byPort[p.PortID]; ok {
+			if c.Mode != "" { pn.Mode = c.Mode }
+			pn.Address = c.Address
+		}
+		cfg.Ports = append(cfg.Ports, pn)
+	}
+	outDir := filepath.Join(s.DataDir, "nodes", uid, "cloudinit-src")
+	iso, err := wizard.Generate(n, cfg, outDir)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if iso == "" {
+		writeErr(w, 500, "xorrisofs is not available on the host; cannot build the cloud-init ISO")
+		return
+	}
+	dest := filepath.Join(s.DataDir, "nodes", uid, "cloudinit.iso")
+	data, err := os.ReadFile(iso)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	if err := os.WriteFile(dest, data, 0o600); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	s.Emit("cloudinit_saved", uid, n.Name+": cloud-init drive saved (applies at next start)")
+	writeJSON(w, 201, map[string]any{"name": "cloudinit.iso", "mounted": true})
+}
+
+func (s *Server) handleDeleteCloudInit(w http.ResponseWriter, r *http.Request) {
+	uid := r.PathValue("uid")
+	n, err := s.Store.GetNode(uid)
+	if err != nil {
+		writeErr(w, 404, "node not found")
+		return
+	}
+	if store.IsVM(n) && s.Runner.Alive(uid) {
+		writeErr(w, 409, "shut the node down before removing the cloud-init drive")
+		return
+	}
+	path := filepath.Join(s.DataDir, "nodes", uid, "cloudinit.iso")
+	if err := os.Remove(path); err != nil {
+		writeErr(w, 404, "no cloud-init drive attached")
+		return
+	}
+	s.Emit("cloudinit_removed", uid, n.Name+": cloud-init drive removed")
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
 
 func (s *Server) handleCreateDisk(w http.ResponseWriter, r *http.Request) {
 	if s.exportBusy() {

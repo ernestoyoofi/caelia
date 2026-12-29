@@ -48,7 +48,7 @@ type Server struct {
 
 	mu           sync.Mutex
 	nodeLocks    map[string]*sync.Mutex
-	stopping     map[string]bool
+	stopping     map[string]time.Time
 	guestOff     map[string]bool
 	watchCancel  map[string]context.CancelFunc
 	flapCancel   map[string]context.CancelFunc
@@ -63,7 +63,7 @@ type Server struct {
 
 func NewServer(st *store.Store, a *auth.Service, h *hub.Hub, r *qemu.Runner, ar *archive.Manager, dataDir, webDir string) *Server {
 	s := &Server{Store: st, Auth: a, Hub: h, Runner: r, Archive: ar, DataDir: dataDir, BaseDir: r.BaseDir, WebDir: webDir,
-		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]bool{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}, ttySessions: map[string]*ttySession{}, carrierState: map[string]bool{}}
+		nodeLocks: map[string]*sync.Mutex{}, stopping: map[string]time.Time{}, guestOff: map[string]bool{}, watchCancel: map[string]context.CancelFunc{}, flapCancel: map[string]context.CancelFunc{}, ttySessions: map[string]*ttySession{}, carrierState: map[string]bool{}}
 	r.OnEvent = func(kind, uid, msg string) { s.Emit(kind, uid, msg) }
 	return s
 }
@@ -145,6 +145,8 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /api/nodes/{uid}/reset-disk", s.withAuthAny(s.handleResetDisk))
 	mux.HandleFunc("GET /api/nodes/{uid}/disks", s.withAuthAny(s.handleListDisks))
 	mux.HandleFunc("POST /api/nodes/{uid}/disks", s.withAuthAny(s.handleCreateDisk))
+	mux.HandleFunc("POST /api/nodes/{uid}/cloudinit", s.withAuthAny(s.handleSaveCloudInit))
+	mux.HandleFunc("DELETE /api/nodes/{uid}/cloudinit", s.withAuthAny(s.handleDeleteCloudInit))
 	mux.HandleFunc("DELETE /api/nodes/{uid}/disks/{name}", s.withAuthAny(s.handleDeleteDisk))
 	mux.HandleFunc("POST /api/nodes/{uid}/ports", s.withAuthAny(s.handleAddPort))
 	mux.HandleFunc("POST /api/workspace/nodes/power", s.withAuthAny(s.handleBatchPower))
@@ -967,14 +969,14 @@ func (s *Server) Power(uid, action string, manual bool) error {
 	case "shutdown":
 		n.DesiredPower = "off"
 		s.mu.Lock()
-		s.stopping[uid] = true
+		s.stopping[uid] = time.Now().Add(15 * time.Second)
 		s.mu.Unlock()
 		_ = s.Store.SaveNode(n)
 		return s.stopNodeLocked(ctx, n, false)
 	case "force_off":
 		n.DesiredPower = "off"
 		s.mu.Lock()
-		s.stopping[uid] = true
+		s.stopping[uid] = time.Now().Add(15 * time.Second)
 		s.mu.Unlock()
 		_ = s.Store.SaveNode(n)
 		return s.stopNodeLocked(ctx, n, true)
@@ -1040,6 +1042,9 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 	if s.Runner.NetMode == "socket" {
 		opts.NetdevOverride = s.socketNetdevPlan(n)
 	}
+	if ciPath := filepath.Join(s.DataDir, "nodes", n.UID, "cloudinit.iso"); fileExists(ciPath) {
+		opts.CloudInitPath = ciPath
+	}
 	if strings.HasSuffix(strings.ToLower(n.Image), ".iso") {
 		isoPath := filepath.Join(s.BaseDir, n.Image)
 		if abs, err := filepath.Abs(isoPath); err == nil {
@@ -1066,8 +1071,11 @@ func (s *Server) startNodeLocked(ctx context.Context, n *store.Node, manual bool
 
 func (s *Server) stopNodeLocked(ctx context.Context, n *store.Node, force bool) error {
 	defer func() {
+		// Keep a tombstone for a few seconds: the crash watcher must not
+		// mistake a user force-off (whose QEMU exit lands after this
+		// returns) for an unexpected crash.
 		s.mu.Lock()
-		delete(s.stopping, n.UID)
+		s.stopping[n.UID] = time.Now().Add(15 * time.Second)
 		s.mu.Unlock()
 	}()
 	if store.IsPassive(n) {
@@ -1325,10 +1333,10 @@ func (s *Server) Reconcile(ctx context.Context) {
 			_ = s.Store.SaveNode(&n)
 			continue
 		}
-		if n.RestartAttempts >= 2 {
+		if n.RestartAttempts >= 1 {
 			n.ObservedState = "crashed"
 			_ = s.Store.SaveNode(&n)
-			s.Emit("node_crashed", n.UID, n.Name+" failed to start after 2 automatic attempts; press Start manually after fixing the configuration")
+			s.Emit("node_crashed", n.UID, n.Name+" failed to start after 1 automatic attempt; press Start manually after fixing the configuration")
 			continue
 		}
 		n.RestartAttempts++
@@ -1370,7 +1378,10 @@ func (s *Server) sampleOnce(ctx context.Context) {
 		if n.ObservedState == "running" {
 			if !s.Runner.Alive(n.UID) {
 				s.mu.Lock()
-				intentional := s.stopping[n.UID] || s.guestOff[n.UID]
+				intentional := s.guestOff[n.UID]
+				if until, ok := s.stopping[n.UID]; ok && time.Now().Before(until) {
+					intentional = true
+				}
 				s.mu.Unlock()
 				if !intentional {
 					n.ObservedState = "crashed"
@@ -1378,7 +1389,7 @@ func (s *Server) sampleOnce(ctx context.Context) {
 					_ = s.Store.SaveNode(&n)
 					s.Emit("node_crashed", n.UID, n.Name+" stopped unexpectedly (QEMU died)")
 					// auto-restart at most 2x (manual Start resets the counter)
-					if n.DesiredPower == "on" && n.RestartAttempts < 2 {
+					if n.DesiredPower == "on" && n.RestartAttempts < 1 {
 						n.RestartAttempts++
 						_ = s.Store.SaveNode(&n)
 						go func(nn store.Node) {

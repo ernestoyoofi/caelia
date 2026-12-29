@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, Reorder, motion } from "framer-motion";
 import { Button, Checkbox, Chip, Label, ListBox, Select } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
 import CirclePause from "@gravity-ui/icons/CirclePause";
@@ -127,11 +127,26 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   const [cpuDraft, setCpuDraft] = useState<number>(1);
   const [ramDraft, setRamDraft] = useState<number>(512);
   const [diskSize, setDiskSize] = useState("8");
+  const BOOT_LABELS: Record<string, string> = { disk: "Hard disk", cd: "CD-ROM", network: "Network boot", menu: "Boot menu" };
+  const [bootOrder, setBootOrder] = useState<string[]>(["disk", "cd", "network", "menu"]);
+  const bootTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [ciOpen, setCiOpen] = useState(false);
+  const [ciUser, setCiUser] = useState("");
+  const [ciPass, setCiPass] = useState("");
+  const [ciDnsInt, setCiDnsInt] = useState("");
+  const [ciDnsSrv, setCiDnsSrv] = useState("");
+  const [ciIps, setCiIps] = useState<Record<string, string>>({});
+  const [ciModes, setCiModes] = useState<Record<string, string>>({});
   const [baseImages, setBaseImages] = useState<{ name: string; size: number }[]>([]);
   const [disks, setDisks] = useState<{ name: string; size: number; backing_file?: string; is_boot_disk?: boolean }[]>([]);
   useEffect(() => {
     const n = selectedUid ? ws?.nodes.find((x) => x.uid === selectedUid) : undefined;
-    if (n) { setCpuDraft(n.cpu); setRamDraft(n.ram_mb); }
+    if (n) {
+      setCpuDraft(n.cpu); setRamDraft(n.ram_mb);
+      const first = n.boot_priority || "disk";
+      setBootOrder([first, ...["disk", "cd", "network", "menu"].filter((x) => x !== first)]);
+      setCiOpen(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedUid]);
   useEffect(() => {
@@ -140,33 +155,25 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
     api.disks(selectedUid).then((list: any) => { if (Array.isArray(list)) setDisks(list); }).catch(() => setDisks([]));
   }, [selectedUid]);
 
-  if (selectedUids.length > 1) {
-    return <SelectionPanel uids={selectedUids} onChanged={onChanged} />;
-  }
-  if (!open && selectedUids.length === 0) return null;
-  if (selectedUids.length === 1 && !open) return null;
   const link = selectedLinkId ? linkById(ws, selectedLinkId) : undefined;
   const node = selectedUid ? nodeByUid(ws, selectedUid) : undefined;
   const close = () => { selectNode(null); selectLink(null); };
 
-  if (link && !node) return <LinkInspector link={link} onClose={close} onChanged={onChanged} />;
-  if (!node) return null;
-
-  const isVM = node.type !== "passive" && !(node.type === "switch" && node.subtype === "unmanaged");
-  const on = node.observed_state === "running" || (node.type === "passive" && node.power !== "off");
-  const deleteBlocked = on || node.observed_state === "paused" || node.observed_state === "starting";
-  const tel = telemetry[node.uid];
-  const points = history[node.uid] ?? [];
+  const isVM = !!node && node.type !== "passive" && !(node.type === "switch" && node.subtype === "unmanaged");
+  const on = !!node && (node.observed_state === "running" || (node.type === "passive" && node.power !== "off"));
+  const deleteBlocked = on || (!!node && (node.observed_state === "paused" || node.observed_state === "starting"));
+  const tel = node ? telemetry[node.uid] : undefined;
+  const points = node ? (history[node.uid] ?? []) : [];
   // Charts turn gray whenever the machine is off (powered off from the
   // guest console, shut down from the UI, or never started yet).
-  const chartOff = node.observed_state !== "running" && node.observed_state !== "paused";
+  const chartOff = !node || (node.observed_state !== "running" && node.observed_state !== "paused");
   const last = points[points.length - 1];
   const linkedPort = (pid: string) =>
-    ws?.links.find((l) => (l.source.node_id === node.uid && l.source.port_id === pid) || (l.target.node_id === node.uid && l.target.port_id === pid));
+    node ? ws?.links.find((l) => (l.source.node_id === node.uid && l.source.port_id === pid) || (l.target.node_id === node.uid && l.target.port_id === pid)) : undefined;
   const peerOf = (pid: string) => {
     const l = linkedPort(pid);
     if (!l) return null;
-    const other = l.source.node_id === node.uid ? l.target : l.source;
+    const other = node && l.source.node_id === node.uid ? l.target : l.source;
     const otherNode = ws?.nodes.find((n) => n.uid === other.node_id);
     return { link: l, node: otherNode, port: otherNode?.ports.find((p) => p.port_id === other.port_id) };
   };
@@ -182,8 +189,13 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   };
 
 
-  return (
+  const panelSheet = selectedUids.length > 1 ? (
+    <SelectionPanel key="selection" uids={selectedUids} onChanged={onChanged} />
+  ) : link && !node && open ? (
+    <LinkInspector key="link" link={link} onClose={close} onChanged={onChanged} />
+  ) : node && open ? (
     <motion.aside
+      key="node"
       initial={{ x: 440 }}
       animate={{ x: 0 }}
       exit={{ x: 440 }}
@@ -374,6 +386,70 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                 ) : null}
               </div>
             ))}
+            {disks.some((d) => d.name === "cloudinit.iso") ? (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Chip size="sm" variant="soft" color="success">cloud-init attached</Chip>
+                <Button size="sm" variant="secondary" className="rounded-full" onPress={() => setCiOpen((v) => !v)}>Edit cloud-init</Button>
+                <Button size="sm" variant="tertiary" className="rounded-full text-red-600" isDisabled={on} onPress={() => setConfirmReq({
+                  title: "Remove cloud-init drive?",
+                  message: `The cloud-init drive of ${node.name} will be detached and deleted.`,
+                  confirmLabel: "Remove drive",
+                  run: async () => {
+                    try { await api.deleteCloudInit(node.uid); toast("Cloud-init drive removed", "success"); await onChanged(); setDisks(await api.disks(node.uid)); }
+                    catch (e: any) { toast(e.message, "error"); }
+                  },
+                })}>Remove</Button>
+              </div>
+            ) : (
+              <div className="pt-1">
+                <Button size="sm" variant="secondary" className="rounded-full" onPress={() => setCiOpen((v) => !v)}>
+                  {ciOpen ? "Close cloud-init options" : "Add cloud-init drive"}
+                </Button>
+              </div>
+            )}
+            {ciOpen ? (
+              <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} className="space-y-2 overflow-hidden rounded-xl bg-neutral-50 p-3 dark:bg-neutral-800/60">
+                <p className="text-[12px] text-neutral-500">Attached as a config drive at next start. Interfaces below are informational; edit only their IP addressing.</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <input className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={ciUser} onChange={(e) => setCiUser(e.target.value)} placeholder="Username" aria-label="Cloud-init username" />
+                  <input className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" type="password" value={ciPass} onChange={(e) => setCiPass(e.target.value)} placeholder="Password" aria-label="Cloud-init password" />
+                  <input className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={ciDnsInt} onChange={(e) => setCiDnsInt(e.target.value)} placeholder="Internal DNS (lab.local)" aria-label="Cloud-init internal DNS" />
+                  <input className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800" value={ciDnsSrv} onChange={(e) => setCiDnsSrv(e.target.value)} placeholder="DNS server (1.1.1.1)" aria-label="Cloud-init DNS server" />
+                </div>
+                {node.ports.map((p) => (
+                  <div key={p.port_id} className="rounded-lg bg-white/70 px-3 py-2 dark:bg-neutral-900/50">
+                    <p className="text-[11px] text-neutral-500">
+                      <span className="font-semibold text-neutral-700 dark:text-neutral-200">{p.ui_label}</span>{" "}
+                      <span className="mono">{p.guest_iface}</span> · <span className="mono">{p.mac || "-"}</span> · {p.kind}
+                    </p>
+                    <div className="mt-1.5 flex gap-2">
+                      <input className="min-w-0 flex-1 rounded-lg border border-neutral-200 px-2 py-1.5 text-[12px] dark:border-neutral-700 dark:bg-neutral-800" value={ciIps[p.port_id] ?? ""} onChange={(e) => setCiIps((m) => ({ ...m, [p.port_id]: e.target.value }))} placeholder="192.168.1.1/24" aria-label={`IP address for ${p.ui_label}`} />
+                      <Select className="w-[110px] shrink-0" aria-label={`Address mode for ${p.ui_label}`} value={ciModes[p.port_id] || "dhcp"} onChange={(v) => setCiModes((m) => ({ ...m, [p.port_id]: String(v ?? "dhcp") }))}>
+                        <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
+                        <Select.Popover><ListBox>
+                          <ListBox.Item id="dhcp" textValue="DHCP">DHCP<ListBox.ItemIndicator /></ListBox.Item>
+                          <ListBox.Item id="static" textValue="Static">Static<ListBox.ItemIndicator /></ListBox.Item>
+                        </ListBox></Select.Popover>
+                      </Select>
+                    </div>
+                  </div>
+                ))}
+                <Button size="sm" className="rounded-full" isDisabled={on} onPress={async () => {
+                  try {
+                    await api.saveCloudInit(node.uid, {
+                      username: ciUser, password: ciPass, dns_internal: ciDnsInt, dns_server: ciDnsSrv,
+                      ports: node.ports.map((p) => ({ port_id: p.port_id, address: ciIps[p.port_id] ?? "", mode: ciModes[p.port_id] || "dhcp" })),
+                    });
+                    toast("Cloud-init drive saved (applies at next start)", "success");
+                    setCiOpen(false);
+                    await onChanged();
+                    setDisks(await api.disks(node.uid));
+                  } catch (e: any) { toast(e.message, "error"); }
+                }}>
+                  Save &amp; attach cloud-init
+                </Button>
+              </motion.div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <Select className="w-[110px]" aria-label="New disk size" value={diskSize} onChange={(v) => setDiskSize(String(v ?? "8"))}>
                 <Select.Trigger><Select.Value /><Select.Indicator /></Select.Trigger>
@@ -398,26 +474,34 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           </div>
 
           <SectionTitle>Boot priority</SectionTitle>
-          <Select
-            className="w-full"
-            aria-label="Boot priority"
-            value={node.boot_priority || "disk"}
-            onChange={(v) => void act(() => api.patchNode(node.uid, { boot_priority: String(v ?? "disk") }), "Boot priority saved")}
+          <Reorder.Group
+            axis="y"
+            values={bootOrder}
+            onReorder={(v) => {
+              setBootOrder(v);
+              if (bootTimer.current) clearTimeout(bootTimer.current);
+              bootTimer.current = setTimeout(() => {
+                if (v[0] && v[0] !== node.boot_priority) {
+                  void act(() => api.patchNode(node.uid, { boot_priority: v[0] }), "Boot priority saved");
+                }
+              }, 600);
+            }}
+            className="space-y-1.5"
           >
-            <Select.Trigger>
-              <Select.Value />
-              <Select.Indicator />
-            </Select.Trigger>
-            <Select.Popover>
-              <ListBox>
-                <ListBox.Item id="disk" textValue="Hard disk first">Hard disk first<ListBox.ItemIndicator /></ListBox.Item>
-                <ListBox.Item id="cd" textValue="CD-ROM first">CD-ROM first<ListBox.ItemIndicator /></ListBox.Item>
-                <ListBox.Item id="network" textValue="Network boot first">Network boot first<ListBox.ItemIndicator /></ListBox.Item>
-                <ListBox.Item id="menu" textValue="Boot menu">Boot menu<ListBox.ItemIndicator /></ListBox.Item>
-              </ListBox>
-            </Select.Popover>
-          </Select>
-          <p className="mt-1 text-[11px] text-neutral-400">Saved now; applied when multi-disk boot support lands.</p>
+            {bootOrder.map((id) => (
+              <Reorder.Item
+                key={id}
+                value={id}
+                whileDrag={{ scale: 1.02 }}
+                className="flex cursor-grab items-center gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-[13px] active:cursor-grabbing dark:bg-neutral-800/60"
+              >
+                <span aria-hidden className="text-neutral-400 select-none">&#8942;&#8942;</span>
+                <span className="flex-1">{BOOT_LABELS[id] ?? id}</span>
+                {id === bootOrder[0] ? <Chip size="sm" variant="soft">boots first</Chip> : null}
+              </Reorder.Item>
+            ))}
+          </Reorder.Group>
+          <p className="mt-1 text-[11px] text-neutral-400">Drag to reorder. The first item boots first and is saved automatically.</p>
 
           {node.type === "passive" ? (
             <>
@@ -449,7 +533,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
           <SectionTitle>Ports &amp; cabling</SectionTitle>
           {pending && pending.fromUid !== node.uid ? (
             <p className="mb-2 rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-800 dark:bg-amber-950 dark:text-amber-200">
-              Click this node on the canvas to finish connecting the cable.
+              Drag a cable from the source node's port handle to this node to connect it.
             </p>
           ) : null}
           <div className="space-y-2">
@@ -478,15 +562,8 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
                       <span className="text-[12px] text-neutral-600 dark:text-neutral-300">
                         Connected to <b>{peer.node?.name}</b> ({peer.port?.ui_label}) · {peer.link.state}
                       </span>
-                    ) : pending && pending.fromUid !== node.uid ? (
-                      <span className="text-[12px] text-amber-700 dark:text-amber-300">Click this node on the canvas to finish the cable (first free compatible port is used).</span>
                     ) : (
-                      <Button size="sm" variant="secondary" className="rounded-full" onPress={() => {
-                        setPending({ fromUid: node.uid, fromPort: p.port_id });
-                        toast(`Now pick the target node for ${p.ui_label}, then choose Connect here on its port. Dragging a cable between ports also works.`);
-                      }}>
-                        New cable network {p.ui_label}
-                      </Button>
+                      <span className="text-[12px] text-neutral-400">Not connected. Drag a cable from this port's handle to another node.</span>
                     )}
                   </div>
                 </div>
@@ -574,7 +651,8 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
       </div>
       <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
     </motion.aside>
-  );
+  ) : null;
+  return <AnimatePresence initial={false}>{panelSheet}</AnimatePresence>;
 }
 
 function KV({ k, v }: { k: string; v: string }) {
@@ -594,6 +672,7 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
   const srcPort = src?.ports.find((p) => p.port_id === link.source.port_id);
   const dstPort = dst?.ports.find((p) => p.port_id === link.target.port_id);
   const [media, setMedia] = useState<Link["media"]>(link.media);
+  const [linkName, setLinkName] = useState(link.name ?? "");
   const sheet = useSheetResize();
   const allowed = src && dst && srcPort && dstPort ? allowedMedia(src, srcPort, dst, dstPort) : [];
   const mediaKind = mediaInfo(media.profile)?.kind;
@@ -634,6 +713,24 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
           </button>
         </div>
 
+        <div className="mt-3">
+          <label className="block">
+            <span className="mb-1 block text-[12px] text-neutral-500">Cable name</span>
+            <input
+              className="w-full rounded-lg border border-neutral-200 px-2 py-1.5 text-[13px] dark:border-neutral-700 dark:bg-neutral-800"
+              value={linkName}
+              placeholder="e.g. ISP uplink to core"
+              aria-label="Cable name"
+              onChange={(e) => setLinkName(e.target.value)}
+              onBlur={async () => {
+                if (linkName !== (link.name ?? "")) {
+                  try { await api.patchLink(link.id, { name: linkName }); await onChanged(); }
+                  catch (e: any) { toast(e.message, "error"); }
+                }
+              }}
+            />
+          </label>
+        </div>
         <div className="mt-4 space-y-3">
           <label className="block">
             <span className="mb-1 block text-[12px] text-neutral-500">Media / cable profile</span>
@@ -659,7 +756,10 @@ function LinkInspector({ link, onClose, onChanged }: { link: Link; onClose: () =
               </Select.Popover>
             </Select>
           </label>
-          <NumField label="Rate (Mbps)" value={media.rate_mbps} onChange={(v) => setMedia({ ...media, rate_mbps: v })} />
+          <div className="flex items-center justify-between rounded-lg bg-neutral-50 px-3 py-2 dark:bg-neutral-800/60">
+            <span className="text-neutral-500">Speed</span>
+            <span className="font-medium">{media.rate_mbps} Mbps <span className="font-normal text-neutral-400">(from cable type)</span></span>
+          </div>
           {srcPort && dstPort ? (
             <p className="text-[11px] text-neutral-400">
               Slowest port on this cable: {Math.min(portSpeed(srcPort) || Infinity, portSpeed(dstPort) || Infinity) === Infinity ? "unlimited" : `${Math.min(portSpeed(srcPort) || Infinity, portSpeed(dstPort) || Infinity)} Mbps`} ({srcPort.kind} &lt;-&gt; {dstPort.kind})

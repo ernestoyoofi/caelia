@@ -140,7 +140,7 @@ export const VMNode = memo(({ data, selected }: NodeProps) => {
         {node.type === "custom" ? <Chip size="sm" variant="soft" color="warning">custom</Chip> : null}
         {node.locked ? (
           <span className="inline-flex items-center gap-1 text-[10px] text-neutral-400" title="Hardware locked" aria-label="Hardware locked">
-            <Lock className="size-3.5" aria-hidden /> locked
+            <Lock className="size-3.5" aria-hidden />
           </span>
         ) : null}
       </div>

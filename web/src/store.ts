@@ -97,12 +97,12 @@ export const useStore = create<State>((set) => ({
   selectNode: (uid) =>
     set((s) => ({
       selectedUid: uid,
-      selectedLinkId: uid ? s.selectedLinkId : null,
+      selectedLinkId: null,
       inspectorOpen: !!uid,
       // Opening any panel closes the others: focus moves to the new one.
       configOpen: uid ? false : s.configOpen,
     })),
-  selectLink: (id) => set((s) => ({ selectedLinkId: id, inspectorOpen: !!id, configOpen: id ? false : s.configOpen })),
+  selectLink: (id) => set((s) => ({ selectedLinkId: id, selectedUid: id ? null : s.selectedUid, inspectorOpen: !!id, configOpen: id ? false : s.configOpen })),
   setTelemetry: (uid, t) => set((s) => ({ telemetry: { ...s.telemetry, [uid]: t } })),
   pushHistory: (uid, p) =>
     set((s) => {

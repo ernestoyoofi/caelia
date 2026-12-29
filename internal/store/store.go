@@ -66,6 +66,7 @@ type Node struct {
 
 type Link struct {
 	ID     string `json:"id"`
+	Name   string `json:"name,omitempty"`
 	Source End    `json:"source"`
 	Target End    `json:"target"`
 	Media  Media  `json:"media"`

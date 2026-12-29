@@ -397,6 +397,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
   const setTheme = useStore((s) => s.setTheme);
   const setSelectedUids = useStore((s) => s.setSelectedUids);
   const dragPos = useStore((s) => s.dragPos);
+  const selectedLinkId = useStore((s) => s.selectedLinkId);
   const onlineCount = useStore((s) => s.onlineCount);
   const user = useStore((s) => s.user);
   const setUser = useStore((s) => s.setUser);
@@ -430,6 +431,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         sourceHandle: l.source.port_id,
         targetHandle: l.target.port_id,
         type: "link",
+        style: selectedLinkId ? { opacity: l.id === selectedLinkId ? 1 : 0.3 } : undefined,
         data: {
           link: l,
           srcLabel: src?.ports.find((p) => p.port_id === l.source.port_id)?.ui_label ?? l.source.port_id,
@@ -440,10 +442,10 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     const nodeList: Node[] = [];
     for (const r of ws?.racks ?? []) {
       const rp = dragPos[r.id];
-      nodeList.push({ id: r.id, type: "rack", position: rp ?? { x: r.x, y: r.y }, width: r.width, height: r.height, zIndex: -1, data: { rack: r } });
+      nodeList.push({ id: r.id, type: "rack", position: rp ?? { x: r.x, y: r.y }, width: r.width, height: r.height, zIndex: -1, style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { rack: r } });
     }
     for (const sh of ws?.shapes ?? []) {
-      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, data: { shape: sh } });
+      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { shape: sh } });
     }
     for (const n of ws?.nodes ?? []) {
       const conn: Record<string, boolean> = {};
@@ -453,6 +455,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
         id: n.uid,
         type: n.type === "passive" ? "passive" : "vm",
         position: dp ?? { x: n.position.x, y: n.position.y },
+        style: selectedLinkId ? { opacity: 0.55 } : undefined,
         data: { node: n, connected: conn },
       });
     }
@@ -465,7 +468,7 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       e: edgeList.map((e) => [e.id, e.source, e.target, e.sourceHandle, e.targetHandle, e.data]),
     });
     return { nodeList, edgeList, sig };
-  }, [ws, dragPos]);
+  }, [ws, dragPos, selectedLinkId]);
 
   const derivedRef = useRef(derived);
   derivedRef.current = derived;

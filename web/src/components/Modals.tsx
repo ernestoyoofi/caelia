@@ -344,24 +344,23 @@ export function CreateNodeModal({ onChanged }: { onChanged: () => Promise<void> 
             className="relative max-h-[92vh] w-full max-w-[560px] overflow-y-auto rounded-3xl bg-white shadow-2xl dark:bg-neutral-900 dark:text-neutral-100"
           >
             <div className="flex items-center gap-3 px-5 pt-5">
-              <AnimatePresence initial={false}>
-                {step > 0 ? (
-                  <motion.button
-                    key="backbtn"
-                    type="button"
-                    aria-label="Back"
-                    layout
-                    initial={{ opacity: 0, x: -12, scale: 0.8 }}
-                    animate={{ opacity: 1, x: 0, scale: 1 }}
-                    exit={{ opacity: 0, x: -12, scale: 0.8 }}
-                    transition={{ duration: 0.2, ease: "easeOut" }}
-                    className="z-10 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-neutral-200 bg-white transition hover:bg-neutral-100 dark:border-neutral-700 dark:hover:bg-neutral-800"
-                    onClick={back}
-                  >
-                    <ArrowLeft className="size-4" />
-                  </motion.button>
-                ) : null}
-              </AnimatePresence>
+              <motion.div
+                animate={{ width: step > 0 ? 36 : 0, opacity: step > 0 ? 1 : 0 }}
+                transition={{ duration: 0.25, ease: "easeOut" }}
+                className="shrink-0 overflow-hidden"
+              >
+                <button
+                  type="button"
+                  aria-label="Back"
+                  aria-hidden={step === 0}
+                  tabIndex={step > 0 ? 0 : -1}
+                  disabled={step === 0}
+                  className="flex size-9 cursor-pointer items-center justify-center rounded-full border border-neutral-200 bg-white transition hover:bg-neutral-100 dark:border-neutral-700 dark:bg-neutral-900 dark:hover:bg-neutral-800"
+                  onClick={back}
+                >
+                  <ArrowLeft className="size-4" />
+                </button>
+              </motion.div>
               <motion.div layout transition={{ layout: { duration: 0.25, ease: "easeOut" } }} className="min-w-0 flex-1">
                 <h2 className="text-[17px] font-semibold tracking-tight">New Node</h2>
                 <p className="text-[12px] text-neutral-400">Step {step + 1} of 3</p>

@@ -63,6 +63,10 @@ export const api = {
     req<any>(`/api/nodes/${uid}/disks`, { method: "POST", body: JSON.stringify({ size_gb: sizeGb }) }),
   deleteDisk: (uid: string, name: string) =>
     req(`/api/nodes/${uid}/disks/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  saveCloudInit: (uid: string, body: unknown) =>
+    req<any>(`/api/nodes/${uid}/cloudinit`, { method: "POST", body: JSON.stringify(body) }),
+  deleteCloudInit: (uid: string) =>
+    req(`/api/nodes/${uid}/cloudinit`, { method: "DELETE" }),
   addPort: (uid: string, slot: string) =>
     req(`/api/nodes/${uid}/ports`, { method: "POST", body: JSON.stringify({ slot }) }),
   createLink: (body: unknown) => req<any>("/api/links", { method: "POST", body: JSON.stringify(body) }),
