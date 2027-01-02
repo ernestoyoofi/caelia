@@ -229,7 +229,10 @@ export const RackNode = memo(({ data, selected, id }: NodeProps) => {
   // "..." button + menu are portalled to <body> above every canvas node
   // (child nodes dragged over the rack header can never cover them), but
   // positioned and scaled in flow coordinates so zoom-in/out looks
-  // exactly like rendering inside the rack node.
+  // exactly like rendering inside the rack node. zIndex 35 sits above
+  // canvas chrome (30) but below inspector panels (40), modals and the
+  // context menu (50), toasts (60), and the fullscreen TTY (100) — the
+  // rack menu must never cover popups, alerts, or panels.
   const rackPosX = liveX ?? rack.x;
   const rackPosY = liveY ?? rack.y;
   let menuPortal: ReactNode = null;
@@ -238,7 +241,7 @@ export const RackNode = memo(({ data, selected, id }: NodeProps) => {
     const menuLeft = paneRect.left + viewport.x + (rackPosX + 12) * viewport.zoom;
     const menuTop = paneRect.top + viewport.y + (rackPosY + 8) * viewport.zoom;
     menuPortal = createPortal(
-      <div style={{ position: "fixed", left: menuLeft, top: menuTop, zIndex: 9999, transform: `scale(${viewport.zoom})`, transformOrigin: "top left" }}>
+      <div style={{ position: "fixed", left: menuLeft, top: menuTop, zIndex: 35, transform: `scale(${viewport.zoom})`, transformOrigin: "top left" }}>
         <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
