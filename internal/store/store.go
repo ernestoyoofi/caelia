@@ -119,6 +119,7 @@ type Rack struct {
 	Y      float64  `json:"y"`
 	Width  float64  `json:"width"`
 	Height float64  `json:"height"`
+	Color  string   `json:"color,omitempty"`
 	NodeIDs []string `json:"node_ids"`
 }
 

@@ -1,5 +1,6 @@
-import { memo, useState } from "react";
-import { Handle, Position, NodeResizer, NodeToolbar, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
+import { memo, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Handle, Position, NodeResizer, useViewport, useStore as useFlowStore, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
 import { motion } from "framer-motion";
 import { Chip } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
@@ -184,7 +185,14 @@ export const PassiveNode = memo(({ data, selected }: NodeProps) => {
 });
 PassiveNode.displayName = "PassiveNode";
 
-export const RackNode = memo(({ data, selected }: NodeProps) => {
+function withAlpha(hex: string, alpha: number): string {
+  if (/^#[0-9a-f]{6}$/i.test(hex)) return hex + Math.round(alpha * 255).toString(16).padStart(2, "0");
+  return hex;
+}
+
+const RACK_COLORS = ["#64748b", "#2563eb", "#7c3aed", "#db2777", "#dc2626", "#ea580c", "#16a34a", "#0d9488"];
+
+export const RackNode = memo(({ data, selected, id }: NodeProps) => {
   const rack = (data as any).rack;
   const toast = useStore((s) => s.toast);
   const setWorkspace = useStore((s) => s.setWorkspace);
@@ -192,6 +200,11 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState(rack.name);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const viewport = useViewport();
+  const domNode = useFlowStore((s) => s.domNode);
+  const liveX = useFlowStore((s) => (s.nodes.find((n) => n.id === id) as any)?.internals?.positionAbsolute?.x as number | undefined);
+  const liveY = useFlowStore((s) => (s.nodes.find((n) => n.id === id) as any)?.internals?.positionAbsolute?.y as number | undefined);
+  const [customColor, setCustomColor] = useState("#888888");
 
   const refresh = async () => setWorkspace(await api.workspace());
   const act = async (fn: () => Promise<unknown>, okMsg?: string) => {
@@ -206,36 +219,27 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
     setRenaming(false);
   };
   const itemCls = "flex w-full cursor-pointer items-center rounded-xl px-3 py-2 text-left text-[13px] hover:bg-neutral-100 dark:hover:bg-neutral-800";
+  const setRackColor = (color: string) => act(async () => {
+    const wsNow = await api.workspace();
+    const cur = wsNow.racks.find((r: any) => r.id === rack.id);
+    if (cur) await api.rackBounds(rack.id, { x: cur.x, y: cur.y, width: cur.width, height: cur.height, color });
+  }, color ? "Group color updated" : "Group color reset");
 
-  return (
-    <div className="rack-node relative size-full" style={selected ? { outline: "1.5px solid currentColor" } : undefined}>
-      <NodeResizer
-        isVisible={!!selected}
-        minWidth={280}
-        minHeight={190}
-        onResizeEnd={(_, params) => {
-          void (async () => {
-            try {
-              const wsNow = await api.workspace();
-              const cur = wsNow.racks.find((r: any) => r.id === rack.id);
-              if (cur) {
-                await api.rackBounds(rack.id, { x: cur.x, y: cur.y, width: params.width, height: params.height });
-                setWorkspace(await api.workspace());
-              }
-            } catch (e: any) { toast(e.message, "error"); }
-          })();
-        }}
-      />
-      <div className="flex h-8 items-center gap-1.5 pl-11 pr-3 pt-2">
-        <span className="text-[12px] font-semibold">{rack.name}</span>
-        <span className="text-[10px] opacity-60">{rack.node_ids.length} nodes</span>
-      </div>
-      {/* The "..." button + menu live in a NodeToolbar (portalled above all
-          canvas nodes) so child nodes dragged over the rack header can
-          never cover or steal clicks from the menu. Offsets place the
-          button at the rack's top-left inside corner. */}
-      <NodeToolbar isVisible position={Position.Left} align="start" offset={-36} style={{ zIndex: 2000 }}>
-        <div className="relative" style={{ marginLeft: 12, marginTop: 8 }} onPointerDown={(e) => e.stopPropagation()}>
+
+  // "..." button + menu are portalled to <body> above every canvas node
+  // (child nodes dragged over the rack header can never cover them), but
+  // positioned and scaled in flow coordinates so zoom-in/out looks
+  // exactly like rendering inside the rack node.
+  const rackPosX = liveX ?? rack.x;
+  const rackPosY = liveY ?? rack.y;
+  let menuPortal: ReactNode = null;
+  if (domNode) {
+    const paneRect = domNode.getBoundingClientRect();
+    const menuLeft = paneRect.left + viewport.x + (rackPosX + 12) * viewport.zoom;
+    const menuTop = paneRect.top + viewport.y + (rackPosY + 8) * viewport.zoom;
+    menuPortal = createPortal(
+      <div style={{ position: "fixed", left: menuLeft, top: menuTop, zIndex: 9999, transform: `scale(${viewport.zoom})`, transformOrigin: "top left" }}>
+        <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
             aria-label={`Actions for rack ${rack.name}`}
@@ -247,7 +251,7 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
           >
             <Ellipsis className="size-4" aria-hidden />
           </button>
-      {open ? (
+          {open ? (
         <motion.div
           initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.12 }}
           className="absolute left-0 top-full z-50 mt-1 w-56 rounded-2xl border border-neutral-200/80 bg-white p-1.5 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
@@ -276,6 +280,39 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
               <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.batchPower(rack.node_ids, "start"), `Turned on ${rack.node_ids.length} nodes`)}>Turn on all</button>
               <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.batchPower(rack.node_ids, "shutdown"), `Shut down ${rack.node_ids.length} nodes`)}>Shutdown all</button>
               <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.batchPower(rack.node_ids, "force_off"), `Cut power to ${rack.node_ids.length} nodes`)}>Cut power all</button>
+              <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-neutral-400">Group color</p>
+              <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2">
+                {RACK_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={`Group color ${c}`}
+                    title={c}
+                    className={`size-6 cursor-pointer rounded-full border ${(rack.color || "") === c ? "ring-2 ring-neutral-900 ring-offset-1 dark:ring-neutral-100" : "border-neutral-300 dark:border-neutral-600"}`}
+                    style={{ background: c }}
+                    onClick={() => void setRackColor(c)}
+                  />
+                ))}
+                <label
+                  className="relative size-6 cursor-pointer overflow-hidden rounded-full border border-neutral-300 dark:border-neutral-600"
+                  title="Custom color"
+                  style={{ background: "conic-gradient(#ef4444, #f59e0b, #84cc16, #06b6d4, #6366f1, #d946ef, #ef4444)" }}
+                >
+                  <input
+                    type="color"
+                    aria-label="Custom group color"
+                    className="absolute inset-0 size-full cursor-pointer opacity-0"
+                    value={rack.color && /^#[0-9a-f]{6}$/i.test(rack.color) ? rack.color : customColor}
+                    onChange={(e) => setCustomColor(e.target.value)}
+                    onBlur={(e) => { if (e.target.value !== (rack.color || "")) void setRackColor(e.target.value); }}
+                  />
+                </label>
+                {rack.color ? (
+                  <button type="button" className="cursor-pointer rounded-md px-1.5 py-1 text-[11px] text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={() => void setRackColor("")}>
+                    Default
+                  </button>
+                ) : null}
+              </div>
               <div className="mx-2 my-1 h-px bg-neutral-100 dark:bg-neutral-800" />
               <button type="button" role="menuitem" className={itemCls} onClick={() => void act(() => api.ungroupRack(rack.id), "Group released, nodes kept")}>Ungroup</button>
               <button
@@ -313,7 +350,39 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
         </motion.div>
       ) : null}
         </div>
-      </NodeToolbar>
+      </div>,
+      document.body,
+    );
+  }
+
+  return (
+    <div className="rack-node relative size-full" style={{ ...(selected ? { outline: "1.5px solid currentColor" } : {}), ...(rack.color ? { borderColor: rack.color, background: withAlpha(rack.color, 0.1) } : {}) }}>
+      <NodeResizer
+        isVisible={!!selected}
+        minWidth={280}
+        minHeight={190}
+        onResizeEnd={(_, params) => {
+          void (async () => {
+            try {
+              const wsNow = await api.workspace();
+              const cur = wsNow.racks.find((r: any) => r.id === rack.id);
+              if (cur) {
+                await api.rackBounds(rack.id, { x: cur.x, y: cur.y, width: params.width, height: params.height });
+                setWorkspace(await api.workspace());
+              }
+            } catch (e: any) { toast(e.message, "error"); }
+          })();
+        }}
+      />
+      <div className="flex h-8 items-center gap-1.5 pl-11 pr-3 pt-2">
+        <span className="text-[12px] font-semibold">{rack.name}</span>
+        <span className="text-[10px] opacity-60">{rack.node_ids.length} nodes</span>
+      </div>
+      {/* The "..." button + menu live in a NodeToolbar (portalled above all
+          canvas nodes) so child nodes dragged over the rack header can
+          never cover or steal clicks from the menu. Offsets place the
+          button at the rack's top-left inside corner. */}
+      {menuPortal}
       <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
 
     </div>

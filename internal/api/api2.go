@@ -461,10 +461,11 @@ func (s *Server) handleRackBounds(w http.ResponseWriter, r *http.Request) {
 		X, Y, Width, Height float64
 	}
 	var raw struct {
-		X float64 `json:"x"`
-		Y float64 `json:"y"`
-		W float64 `json:"width"`
-		H float64 `json:"height"`
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+		W     float64 `json:"width"`
+		H     float64 `json:"height"`
+		Color *string `json:"color"`
 	}
 	if err := decode(r, &raw); err != nil {
 		writeErr(w, 400, "invalid body")
@@ -474,7 +475,12 @@ func (s *Server) handleRackBounds(w http.ResponseWriter, r *http.Request) {
 	racks, _ := s.Store.Racks()
 	for _, rk := range racks {
 		if rk.ID == id {
-			rk.X, rk.Y, rk.Width, rk.Height = raw.X, raw.Y, raw.W, raw.H
+			if raw.W > 0 && raw.H > 0 {
+				rk.X, rk.Y, rk.Width, rk.Height = raw.X, raw.Y, raw.W, raw.H
+			}
+			if raw.Color != nil {
+				rk.Color = *raw.Color
+			}
 			_ = s.Store.SaveRack(&rk)
 			s.Emit("rack_moved", "", "rack "+rk.Name+" moved/resized")
 			writeJSON(w, 200, rk)

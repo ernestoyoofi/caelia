@@ -75,6 +75,7 @@ export interface Rack {
   id: string;
   name: string;
   x: number; y: number; width: number; height: number;
+  color?: string;
   node_ids: string[];
 }
 

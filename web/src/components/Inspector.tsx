@@ -913,6 +913,7 @@ function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; ki
   const [w, setW] = useState(shape.width ?? 180);
   const [h, setH] = useState(shape.height ?? 110);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const [customColor, setCustomColor] = useState(/^#[0-9a-f]{6}$/i.test(shape.color ?? "") ? (shape.color as string) : "#888888");
   const borderColors = ["#111827", "#2563eb", "#1a7f37", "#d97706", "#c0392b", "#7c3aed"];
   const noteColors = ["#fef3c7", "#fecdd3", "#dbeafe", "#dcfce7", "#f3e8ff"];
   const colors = shape.kind === "note" ? noteColors : borderColors;
@@ -969,6 +970,20 @@ function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; ki
                   onClick={() => void save({ color: c }, "Color updated")}
                 />
               ))}
+              <label
+                className="relative size-7 cursor-pointer overflow-hidden rounded-full border border-neutral-300 dark:border-neutral-600"
+                title="Custom color"
+                style={{ background: "conic-gradient(#ef4444, #f59e0b, #84cc16, #06b6d4, #6366f1, #d946ef, #ef4444)" }}
+              >
+                <input
+                  type="color"
+                  aria-label="Custom color"
+                  className="absolute inset-0 size-full cursor-pointer opacity-0"
+                  value={/^#[0-9a-f]{6}$/i.test(shape.color ?? "") ? (shape.color as string) : customColor}
+                  onChange={(e) => setCustomColor(e.target.value)}
+                  onBlur={(e) => { if (e.target.value !== (shape.color ?? "")) void save({ color: e.target.value }, "Color updated"); }}
+                />
+              </label>
             </div>
             <SectionTitle>Size</SectionTitle>
             <div className="flex items-end gap-2">

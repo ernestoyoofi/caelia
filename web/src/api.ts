@@ -76,7 +76,7 @@ export const api = {
   groupRack: (body: unknown) => req<any>("/api/racks/group", { method: "POST", body: JSON.stringify(body) }),
   renameRack: (id: string, name: string) =>
     req(`/api/racks/${id}/rename`, { method: "POST", body: JSON.stringify({ name }) }),
-  rackBounds: (id: string, bounds: { x: number; y: number; width: number; height: number }) =>
+  rackBounds: (id: string, bounds: { x: number; y: number; width: number; height: number; color?: string }) =>
     req(`/api/racks/${id}/bounds`, { method: "POST", body: JSON.stringify(bounds) }),
   ungroupRack: (id: string) => req(`/api/racks/${id}/ungroup`, { method: "POST", body: "{}" }),
   upsertShape: (body: unknown) => req<any>("/api/shapes", { method: "POST", body: JSON.stringify(body) }),

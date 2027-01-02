@@ -464,7 +464,10 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
     }
     for (const sh of ws?.shapes ?? []) {
       const size = sh.kind === "text" ? undefined : { width: sh.width ?? 180, height: sh.height ?? (sh.kind === "note" ? 120 : 110) };
-      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, ...(size ?? {}), style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { shape: sh } });
+      // Layering: rectangle shapes mark areas behind everything; notes and
+      // text labels sit at the rack layer (-1), under VM nodes.
+      const zIndex = sh.kind === "rect" ? -2 : -1;
+      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, ...(size ?? {}), zIndex, style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { shape: sh } });
     }
     for (const n of ws?.nodes ?? []) {
       const conn: Record<string, boolean> = {};
