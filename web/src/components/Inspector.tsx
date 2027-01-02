@@ -204,7 +204,7 @@ export function Inspector({ onChanged }: { onChanged: () => Promise<void> }) {
   ) : link && !node && open ? (
     <LinkInspector key="link" link={link} onClose={close} onChanged={onChanged} />
   ) : shape && open ? (
-    <ShapeInspector key={`shape-${shape.id}`} shape={shape} onClose={close} onChanged={onChanged} />
+    <ShapeInspector key={`shape-${shape.id}-${shape.width ?? ""}x${shape.height ?? ""}`} shape={shape} onClose={close} onChanged={onChanged} />
   ) : node && open ? (
     <motion.aside
       key="node"

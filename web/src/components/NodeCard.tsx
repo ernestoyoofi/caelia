@@ -1,5 +1,5 @@
 import { memo, useState } from "react";
-import { Handle, Position, NodeResizer, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
+import { Handle, Position, NodeResizer, NodeToolbar, type NodeProps, type EdgeProps, BaseEdge, EdgeLabelRenderer, getBezierPath } from "@xyflow/react";
 import { motion } from "framer-motion";
 import { Chip } from "@heroui/react";
 import CirclePlay from "@gravity-ui/icons/CirclePlay";
@@ -226,26 +226,31 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
           })();
         }}
       />
-      <div className="flex items-center gap-1.5 px-3 pt-2">
-        <button
-          type="button"
-          aria-label={`Actions for rack ${rack.name}`}
-          aria-haspopup="menu"
-          aria-expanded={open}
-          className="cursor-pointer rounded-md p-1 text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
-        >
-          <Ellipsis className="size-4" aria-hidden />
-        </button>
+      <div className="flex h-8 items-center gap-1.5 pl-11 pr-3 pt-2">
         <span className="text-[12px] font-semibold">{rack.name}</span>
         <span className="text-[10px] opacity-60">{rack.node_ids.length} nodes</span>
       </div>
-      <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
+      {/* The "..." button + menu live in a NodeToolbar (portalled above all
+          canvas nodes) so child nodes dragged over the rack header can
+          never cover or steal clicks from the menu. Offsets place the
+          button at the rack's top-left inside corner. */}
+      <NodeToolbar isVisible position={Position.Left} align="start" offset={-36} style={{ zIndex: 2000 }}>
+        <div className="relative" style={{ marginLeft: 12, marginTop: 8 }} onPointerDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            aria-label={`Actions for rack ${rack.name}`}
+            aria-haspopup="menu"
+            aria-expanded={open}
+            className="cursor-pointer rounded-md bg-white/70 p-1 text-neutral-500 shadow-sm hover:bg-neutral-100 dark:bg-neutral-800/70 dark:text-neutral-300 dark:hover:bg-neutral-800"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); setOpen((v) => !v); }}
+          >
+            <Ellipsis className="size-4" aria-hidden />
+          </button>
       {open ? (
         <motion.div
           initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.12 }}
-          className="absolute left-2 top-9 z-50 w-56 rounded-2xl border border-neutral-200/80 bg-white p-1.5 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
+          className="absolute left-0 top-full z-50 mt-1 w-56 rounded-2xl border border-neutral-200/80 bg-white p-1.5 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900"
           role="menu" aria-label={`Rack ${rack.name} actions`}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
@@ -307,6 +312,10 @@ export const RackNode = memo(({ data, selected }: NodeProps) => {
           )}
         </motion.div>
       ) : null}
+        </div>
+      </NodeToolbar>
+      <ConfirmModal request={confirmReq} onClose={() => setConfirmReq(null)} />
+
     </div>
   );
 });
@@ -314,36 +323,57 @@ RackNode.displayName = "RackNode";
 
 export const ShapeNode = memo(({ data, selected }: NodeProps) => {
   const shape = (data as any).shape;
+  const toast = useStore((s) => s.toast);
+  const setWorkspace = useStore((s) => s.setWorkspace);
   if (shape.kind === "text") {
     return <div className={`px-1 text-[13px] font-medium whitespace-pre-wrap ${selected ? "outline-1 outline-current" : ""}`}>{shape.text || "Text"}</div>;
   }
+  const resizer = (
+    <NodeResizer
+      isVisible={!!selected}
+      minWidth={60}
+      minHeight={40}
+      onResizeEnd={(_, params) => {
+        void (async () => {
+          try {
+            await api.upsertShape({ ...shape, width: Math.round(params.width), height: Math.round(params.height) });
+            setWorkspace(await api.workspace());
+          } catch (e: any) { toast(e.message, "error"); }
+        })();
+      }}
+    />
+  );
   if (shape.kind === "note") {
     return (
-      <div
-        className="rounded-lg p-3 shadow-sm"
-        style={{
-          width: shape.width ?? 180, height: shape.height ?? 120,
-          background: shape.color || "#fef3c7",
-          color: "#44403c",
-          outline: selected ? "1.5px solid #111111" : undefined,
-        }}
-      >
-        <div className="text-[12px] leading-snug whitespace-pre-wrap break-words">{shape.text || "Note"}</div>
-      </div>
+      <>
+        {resizer}
+        <div
+          className="size-full rounded-lg p-3 shadow-sm"
+          style={{
+            background: shape.color || "#fef3c7",
+            color: "#44403c",
+            outline: selected ? "1.5px solid #111111" : undefined,
+          }}
+        >
+          <div className="text-[12px] leading-snug whitespace-pre-wrap break-words">{shape.text || "Note"}</div>
+        </div>
+      </>
     );
   }
   return (
-    <div
-      className="shape-node"
-      style={{
-        width: shape.width ?? 180, height: shape.height ?? 110,
-        border: `1.5px solid ${shape.color ?? "#111111"}`,
-        background: "rgba(255,255,255,.5)",
-        outline: selected ? "1.5px solid currentColor" : undefined,
-      }}
-    >
-      {shape.text ? <div className="px-2 pt-1.5 text-[12px] whitespace-pre-wrap">{shape.text}</div> : null}
-    </div>
+    <>
+      {resizer}
+      <div
+        className="shape-node size-full"
+        style={{
+          border: `1.5px solid ${shape.color ?? "#111111"}`,
+          background: "rgba(255,255,255,.5)",
+          outline: selected ? "1.5px solid currentColor" : undefined,
+        }}
+      >
+        {shape.text ? <div className="px-2 pt-1.5 text-[12px] whitespace-pre-wrap">{shape.text}</div> : null}
+      </div>
+    </>
   );
 });
 ShapeNode.displayName = "ShapeNode";

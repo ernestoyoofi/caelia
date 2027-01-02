@@ -463,7 +463,8 @@ function Canvas({ onChanged }: { onChanged: () => Promise<void> }) {
       nodeList.push({ id: r.id, type: "rack", position: rp ?? { x: r.x, y: r.y }, width: r.width, height: r.height, zIndex: -1, style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { rack: r } });
     }
     for (const sh of ws?.shapes ?? []) {
-      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { shape: sh } });
+      const size = sh.kind === "text" ? undefined : { width: sh.width ?? 180, height: sh.height ?? (sh.kind === "note" ? 120 : 110) };
+      nodeList.push({ id: sh.id, type: "shape", position: { x: sh.x, y: sh.y }, ...(size ?? {}), style: selectedLinkId ? { opacity: 0.55 } : undefined, data: { shape: sh } });
     }
     for (const n of ws?.nodes ?? []) {
       const conn: Record<string, boolean> = {};
