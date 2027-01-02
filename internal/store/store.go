@@ -132,6 +132,8 @@ type Shape struct {
 	H    float64 `json:"height,omitempty"`
 	Text string  `json:"text,omitempty"`
 	Color string `json:"color,omitempty"`
+	BgColor string `json:"bg_color,omitempty"`
+	BorderStyle string `json:"border_style,omitempty"` // solid|dashed|dotted (rect only)
 }
 
 type Job struct {

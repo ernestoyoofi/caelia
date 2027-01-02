@@ -202,8 +202,8 @@ export const RackNode = memo(({ data, selected, id }: NodeProps) => {
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const viewport = useViewport();
   const domNode = useFlowStore((s) => s.domNode);
-  const liveX = useFlowStore((s) => (s.nodes.find((n) => n.id === id) as any)?.internals?.positionAbsolute?.x as number | undefined);
-  const liveY = useFlowStore((s) => (s.nodes.find((n) => n.id === id) as any)?.internals?.positionAbsolute?.y as number | undefined);
+  const liveX = useFlowStore((s) => s.nodes.find((n) => n.id === id)?.position?.x as number | undefined);
+  const liveY = useFlowStore((s) => s.nodes.find((n) => n.id === id)?.position?.y as number | undefined);
   const [customColor, setCustomColor] = useState("#888888");
 
   const refresh = async () => setWorkspace(await api.workspace());
@@ -432,14 +432,15 @@ export const ShapeNode = memo(({ data, selected }: NodeProps) => {
       </>
     );
   }
+  const borderStyle = ["solid", "dashed", "dotted"].includes(shape.border_style) ? shape.border_style : "solid";
   return (
     <>
       {resizer}
       <div
         className="shape-node size-full"
         style={{
-          border: `1.5px solid ${shape.color ?? "#111111"}`,
-          background: "rgba(255,255,255,.5)",
+          border: `1.5px ${borderStyle} ${shape.color ?? "#111111"}`,
+          background: shape.bg_color || undefined,
           outline: selected ? "1.5px solid currentColor" : undefined,
         }}
       >

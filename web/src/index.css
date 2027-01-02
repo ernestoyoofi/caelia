@@ -79,8 +79,8 @@ button:disabled { cursor: not-allowed; }
   color: #404040;
 }
 .dark .rack-node { border-color: rgba(255,255,255,.25); background: rgba(255,255,255,.04); color: #d4d4d8; }
-.shape-node { border-radius: 8px; }
-.dark .shape-node { background: rgba(255,255,255,.04) !important; color: #f4f4f5; }
+.shape-node { border-radius: 8px; background: rgba(255,255,255,.5); }
+.dark .shape-node { background: rgba(255,255,255,.04); color: #f4f4f5; }
 
 .scroll-thin::-webkit-scrollbar { width: 6px; height: 6px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #d4d4d4; border-radius: 3px; }

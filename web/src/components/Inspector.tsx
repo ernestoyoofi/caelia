@@ -906,7 +906,7 @@ function NumField({ label, value, onChange, step }: { label: string; value: numb
 
 
 
-function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; kind: string; x: number; y: number; width?: number; height?: number; text?: string; color?: string }; onClose: () => void; onChanged: () => Promise<void> }) {
+function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; kind: string; x: number; y: number; width?: number; height?: number; text?: string; color?: string; bg_color?: string; border_style?: string }; onClose: () => void; onChanged: () => Promise<void> }) {
   const toast = useStore((s) => s.toast);
   const sheet = useSheetResize();
   const [text, setText] = useState(shape.text ?? "");
@@ -914,6 +914,9 @@ function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; ki
   const [h, setH] = useState(shape.height ?? 110);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [customColor, setCustomColor] = useState(/^#[0-9a-f]{6}$/i.test(shape.color ?? "") ? (shape.color as string) : "#888888");
+  const [customBgColor, setCustomBgColor] = useState(/^#[0-9a-f]{6}$/i.test(shape.bg_color ?? "") ? (shape.bg_color as string) : "#dbeafe");
+  const bgColors = ["#ffffff", "#fef3c7", "#dbeafe", "#dcfce7", "#fecdd3", "#f3e8ff"];
+  const borderStyles = ["solid", "dashed", "dotted"] as const;
   const borderColors = ["#111827", "#2563eb", "#1a7f37", "#d97706", "#c0392b", "#7c3aed"];
   const noteColors = ["#fef3c7", "#fecdd3", "#dbeafe", "#dcfce7", "#f3e8ff"];
   const colors = shape.kind === "note" ? noteColors : borderColors;
@@ -957,7 +960,7 @@ function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; ki
 
         {shape.kind !== "text" ? (
           <>
-            <SectionTitle>Color</SectionTitle>
+            <SectionTitle>{shape.kind === "note" ? "Color" : "Border color"}</SectionTitle>
             <div className="flex flex-wrap gap-1.5">
               {colors.map((c) => (
                 <button
@@ -985,6 +988,59 @@ function ShapeInspector({ shape, onClose, onChanged }: { shape: { id: string; ki
                 />
               </label>
             </div>
+            {shape.kind === "rect" ? (
+              <>
+                <SectionTitle>Background</SectionTitle>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {bgColors.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      aria-label={`Background ${c}`}
+                      title={c}
+                      className={`size-7 cursor-pointer rounded-full border ${(shape.bg_color || "") === c ? "ring-2 ring-neutral-900 ring-offset-1 dark:ring-neutral-100" : "border-neutral-300 dark:border-neutral-600"}`}
+                      style={{ background: c }}
+                      onClick={() => void save({ bg_color: c }, "Background updated")}
+                    />
+                  ))}
+                  <label
+                    className="relative size-7 cursor-pointer overflow-hidden rounded-full border border-neutral-300 dark:border-neutral-600"
+                    title="Custom background color"
+                    style={{ background: "conic-gradient(#ef4444, #f59e0b, #84cc16, #06b6d4, #6366f1, #d946ef, #ef4444)" }}
+                  >
+                    <input
+                      type="color"
+                      aria-label="Custom background color"
+                      className="absolute inset-0 size-full cursor-pointer opacity-0"
+                      value={/^#[0-9a-f]{6}$/i.test(shape.bg_color ?? "") ? (shape.bg_color as string) : customBgColor}
+                      onChange={(e) => setCustomBgColor(e.target.value)}
+                      onBlur={(e) => { if (e.target.value !== (shape.bg_color ?? "")) void save({ bg_color: e.target.value }, "Background updated"); }}
+                    />
+                  </label>
+                  {shape.bg_color ? (
+                    <button type="button" className="cursor-pointer rounded-md px-2 py-1 text-[12px] text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-800" onClick={() => void save({ bg_color: "" }, "Background reset to theme default")}>
+                      Default
+                    </button>
+                  ) : null}
+                </div>
+                <SectionTitle>Border style</SectionTitle>
+                <div className="flex gap-1.5">
+                  {borderStyles.map((bs) => (
+                    <button
+                      key={bs}
+                      type="button"
+                      aria-label={`Border style ${bs}`}
+                      aria-pressed={(shape.border_style ?? "solid") === bs}
+                      className={`flex flex-1 cursor-pointer flex-col items-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] capitalize ${(shape.border_style ?? "solid") === bs ? "border-neutral-900 ring-1 ring-neutral-900 dark:border-neutral-100 dark:ring-neutral-100" : "border-neutral-200 dark:border-neutral-700"}`}
+                      onClick={() => void save({ border_style: bs }, "Border style updated")}
+                    >
+                      <span className="block w-full max-w-10 border-t-[3px]" style={{ borderTopStyle: bs, borderTopColor: "currentColor" }} />
+                      {bs}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
             <SectionTitle>Size</SectionTitle>
             <div className="flex items-end gap-2">
               <label className="block">

@@ -86,6 +86,8 @@ export interface Shape {
   width?: number; height?: number;
   text?: string;
   color?: string;
+  bg_color?: string;
+  border_style?: string;
 }
 
 export interface Profile {
